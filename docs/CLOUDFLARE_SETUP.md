@@ -4,14 +4,14 @@
 
 下列步骤需要你自己的 Cloudflare 账号和已开通的 R2；绑定自有域名时还需要该域名的管理权限。示例中的域名、账号名和桶名请换成自己的值。下方的 GitHub Actions 快速入口可以代建私人桶、D1 并部署，无需本地安装或预览；未启用 workers.dev 时，也可以显式指定一个前缀由工作流首次创建。
 
-首次配置可以先使用 Cloudflare 提供的 `workers.dev` 地址，无需续费域名。各部分的用途如下：
+首次配置可以先使用 Cloudflare 提供的 `workers.dev` 地址，无需续费域名（当前正式主站已绑定至 `https://amubis.art/` 与 `https://amubis.art/admin/`；以下通用步骤同样适用于迁移或新环境搭建）。各部分的用途如下：
 
 | 服务 | 保存的内容 |
 | --- | --- |
 | GitHub | 源代码、初始公开内容、GitHub Pages 静态构建 |
 | Worker | 网站文件、登录、内容发布、上传与评论 API |
 | 私人 R2 桶 | 图片、私有原图、内容草稿与已发布内容 |
-| D1 数据库 | 匿名留言、可见状态、管理员回复、未读状态 |
+| D1 数据库 | 匿名留言、可见状态、管理员回复、未读状态与照片点赞 |
 
 ## 快速入口：把部署交给 GitHub Actions
 
@@ -56,10 +56,9 @@
 
 ## 1. 可选：在本地预览
 
-安装 Node.js 22 或更新版本，在项目根目录打开终端：
+安装 Node.js 22 或更新版本（项目零第三方依赖，无需 `npm install`），在项目根目录打开终端：
 
 ```bash
-npm install
 npm run admin
 ```
 
@@ -111,7 +110,7 @@ R2 直接通过 Workers API 等方式向互联网传出数据不收取 egress �
 }
 ```
 
-这是关键字段示例；保留仓库配置中的 `$schema`、`compatibility_date` 和其他已配置字段。只需把 `bucket_name` 改成实际创建的桶名；如要自定义 Worker 名称，可修改 `name`。
+这是 `worker/wrangler.jsonc` 中的手动部署模板示例（本仓库 GitHub Actions 生产工作流默认使用 Worker/R2 名 `shiratsume-page` 与 D1 名 `shiratsume-comments`）；保留仓库配置中的 `$schema`、`compatibility_date` 和其他已配置字段。只需把 `bucket_name` 改成实际创建的桶名；如要自定义 Worker 名称，可修改 `name`。
 
 `ASSETS` 和 `BUCKET` 是代码读取的绑定名，必须保持完全一致。`ASSETS` 提供构建后的 `dist/` 静态文件；`BUCKET` 提供私人 R2 访问；`run_worker_first` 确保 API 与媒体请求先经过 Worker。不要把 `dist/` 路径误写成相对于项目根目录的 `./dist`：这里的路径相对于 `worker/wrangler.jsonc`。
 
@@ -234,7 +233,7 @@ npx wrangler@4 d1 migrations apply DB --config worker/wrangler.jsonc --remote
 npm run cloud:deploy
 ```
 
-`database_id` 是公开资源标识，可以保存在配置中；它不是登录密码。`migrations_dir` 相对于配置文件，指向 `worker/migrations/`，现有迁移为 `0001_comments.sql`。线上初始化必须保留 `--remote`，否则操作的是本地模拟数据库。
+`database_id` 是公开资源标识，可以保存在配置中；它不是登录密码。`migrations_dir` 相对于配置文件，指向 `worker/migrations/`，包含留言与照片点赞相关的全部迁移脚本（`0001_comments.sql`～`0004_photo_like_weights.sql`）。线上初始化必须保留 `--remote`，否则操作的是本地模拟数据库。
 
 部署后，可在控制台 **Workers & Pages → shiratsume-garden → Settings → Bindings** 核对 `BUCKET` 和 `DB` 是否绑定到正确资源。没有绑定 `DB` 时，评论接口返回 `503` 与 `available:false`；已经绑定但没有应用迁移时，评论查询也无法正常工作。
 
@@ -276,6 +275,6 @@ D1 评论数据独立于内容 JSON 导出。更换网站域名并保留原数�
 | 保存遇到版本冲突 | 先导出当前编辑，再重新载入服务端草稿并合并；不要用旧窗口覆盖新内容。 |
 | 评论暂未开放 | Worker 是否绑定 `DB`；数据库是否已经执行远端迁移。 |
 | GitHub 网页可以读内容，却无法提交评论 | 已发布内容的“公开网站地址”和 Worker 的 `PUBLIC_SITE_ORIGINS` 是否允许 `https://amubis.github.io`。 |
-| 后台没有新留言通知 | 确认匿名提交成功、使用同一个 Worker 与 D1，并在可见的消息中心手动刷新；当前没有外部推送。 |
+| 后台没有新留言通知或未收到邮件 | 确认匿名提交成功、使用同一个 Worker 与 D1，并在消息中心手动刷新；若核对邮件通知，确认部署工作流已启用 `comment_email_enabled` 且 `amubisxv@gmail.com` 已在 Cloudflare Email Routing 验证。 |
 
 官方文档核查日期：2026-11-15。Cloudflare 控制台名称、免费额度与价格可能调整，请以上述官方页面及账号实际界面为准。

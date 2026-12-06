@@ -71,6 +71,8 @@ The main title and date can use these CSS aliases without altering either font:
 Resolve the URLs relative to the HTML or final stylesheet as described above.
 Keep these aliases scoped to the album so the first two pages remain unchanged.
 
+> **Current live usage note**: The Japanese album title is now `超アルバム`, and the Chinese `.album-title` (`html[lang="zh-CN"]` in `src/album-page.css`) renders the entire heading in `"Shiratsume Text"` at real weight `900` so Dela's missing simplified `级` does not mix font families per character. The subset files and checksums below are preserved as historical provenance.
+
 ### Album subset sources and verification
 
 - Dela source: [Google Fonts title-subset request](https://fonts.googleapis.com/css2?family=Dela+Gothic+One&display=swap&text=%E8%B6%85%E7%BA%A7%E7%9B%B8%E5%86%8C%E6%97%A5%E3%80%85%E3%81%AE%E3%82%A2%E3%83%AB%E3%83%90%E3%83%A0%E6%97%A5%E6%9C%9F%E5%BE%85%E8%A1%A5%E5%85%850123456789%E5%B9%B4%E6%9C%88), version 19, with a current Chromium user agent to request WOFF2.
