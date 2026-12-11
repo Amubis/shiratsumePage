@@ -1,0 +1,433 @@
+/* Custom SVG vector wordmarks (flat airy hero + Style B sticker pop for Intro/Album
+   + handwritten Amubis) sized by actual glyph ink proportions with optical left alignment. */
+
+/* Background URLs are declared in index.html so ./assets/titles/*.svg resolves
+   against the HTML document in dev, dist, GitHub Pages subpaths, and Cloudflare. */
+.has-wordmark {
+  position: relative;
+  display: inline-block;
+  color: transparent !important;
+  font-size: 1px !important;
+  line-height: 0 !important;
+  letter-spacing: 0 !important;
+  transform: none !important;
+  white-space: nowrap;
+  user-select: none;
+  -webkit-user-select: none;
+  vertical-align: middle;
+}
+
+.has-wordmark::before {
+  content: '';
+  display: block;
+  width: 100%;
+  height: 100%;
+  background-position: center;
+  background-size: contain;
+  background-repeat: no-repeat;
+  pointer-events: none;
+}
+
+/* --- Section 1: Home / Topbar --- */
+
+/* Soften topbar brand logotype to harmonize with rounded vector headings. */
+body:not(.theme-preview) .site-brand-name {
+  font-family: "Shiratsume Text", var(--body);
+  font-weight: 850;
+  font-variation-settings: "wght" 850;
+  letter-spacing: .16em;
+  color: #23261e;
+}
+
+/* Crisp translucent cream capsule keeps the eyebrow legible over the moving video. */
+body:not(.theme-preview) .hero-copy > .eyebrow {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: 6px 20px;
+  margin: 0 auto 12px;
+  border-radius: 999px;
+  background: rgba(246, 243, 239, .8);
+  border: 1px solid rgba(104, 109, 47, .24);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #3d4227;
+  font-size: 11px;
+  font-weight: 650;
+  letter-spacing: .24em;
+  line-height: 1.4;
+}
+
+body:not(.theme-preview) .hero-copy > .eyebrow > .contrast-copy {
+  visibility: hidden !important;
+}
+
+/* Flat airy vector wordmark matches the homepage's flat clovers and halftone style,
+   scaled by real ink cap-height (~74.5% of viewBox) to match original Dela display scale. */
+body:not(.theme-preview) #hero-heading.has-wordmark-title {
+  height: auto;
+  min-height: 0;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin: 0 auto;
+}
+
+body:not(.theme-preview) #hero-heading.has-wordmark-title > .contrast-copy {
+  visibility: hidden !important;
+}
+
+body:not(.theme-preview) #model-heading.has-wordmark {
+  --wm-h: clamp(106px, 12.2vw, 196px);
+  height: var(--wm-h);
+  width: min(88vw, calc(var(--wm-h) * var(--wordmark-aspect, 3.6321)));
+  filter: drop-shadow(0 0 18px rgba(246, 243, 239, .62));
+}
+
+body:not(.theme-preview) .hero-description {
+  margin: 12px auto 24px;
+  color: #1f2219;
+  font-size: clamp(14px, 1.05vw, 16px);
+  font-weight: 600;
+  letter-spacing: .16em;
+}
+
+/* Flat translucent cream pill improves scroll-cue legibility over bright/dark video frames. */
+body:not(.theme-preview) .hero > .scroll-cue {
+  bottom: 30px;
+  gap: 6px;
+  padding: 8px 18px 6px;
+  border-radius: 999px;
+  background: rgba(246, 243, 239, .74);
+  border: 1px solid rgba(104, 109, 47, .18);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
+  color: #2c3020;
+}
+
+body:not(.theme-preview) .hero > .scroll-cue > span:not(.contrast-copy) {
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: .2em;
+}
+
+body:not(.theme-preview) .hero > .scroll-cue .icon {
+  width: 18px;
+  height: 20px;
+}
+
+body:not(.theme-preview) .hero > .scroll-cue > .contrast-copy {
+  visibility: hidden !important;
+}
+
+/* --- Section 2: Model Intro --- */
+
+/* Cream pill protects 01 MEET SHIRATSUME. from merging into the halftone dot seam. */
+body:not(.theme-preview) .primary-intro .model-intro-copy > .section-number {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 5px 15px 5px 13px;
+  margin: 0 0 14px;
+  border-radius: 999px;
+  background: rgba(246, 243, 239, .92);
+  border: 1px solid color-mix(in srgb, var(--theme-dark) 18%, transparent);
+  box-shadow: 0 2px 8px rgba(39, 41, 35, .06);
+  font-size: 16px;
+  line-height: 1.1;
+}
+
+body:not(.theme-preview) .primary-intro .model-intro-copy > .section-number > span {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: .2em;
+  color: var(--theme-dark);
+}
+
+/* Built-in clover on the Style B wordmark replaces the detached floating clover. */
+body:not(.theme-preview) .primary-intro .model-intro-title.has-wordmark-title > span:first-child {
+  opacity: 0 !important;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+body:not(.theme-preview) .primary-intro .model-intro-title {
+  margin-bottom: 16px;
+}
+
+/* Optical sizing (inkH = 59% of viewBox -> 154px SVG gives ~91px real black glyph height)
+   + negative optical left overhang so the vertical stem of し aligns cleanly with SHIRATSUME & quote bar. */
+body:not(.theme-preview) .primary-intro #hello-heading.has-wordmark {
+  --wm-h: clamp(96px, 9.6vw, 156px);
+  --wm-w: min(calc(100% + 56px), calc(var(--wm-h) * var(--wordmark-aspect, 3.0597)));
+  display: block;
+  height: var(--wm-h);
+  width: var(--wm-w);
+  margin-left: calc(var(--wm-w) * var(--wordmark-ink-left, 0.116) * -1);
+  margin-top: calc(var(--wm-h) * -0.15);
+  margin-bottom: calc(var(--wm-h) * -0.12);
+}
+
+body:not(.theme-preview) .primary-intro #hello-heading.has-wordmark::before {
+  background-position: left center;
+}
+
+body:not(.theme-preview) .primary-intro .model-intro-reading {
+  margin-top: 8px;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .44em;
+  color: var(--theme-dark);
+}
+
+body:not(.theme-preview) .primary-intro .model-intro-lead {
+  color: #23261e;
+  font-weight: 700;
+}
+
+body:not(.theme-preview) .primary-intro .model-intro-copy > .text-link {
+  border-bottom-color: color-mix(in srgb, var(--theme-dark) 45%, transparent);
+  color: #23261e;
+  font-weight: 650;
+}
+
+/* --- Section 3: Super Album (ZH & JA) --- */
+
+/* Clear breathing space between the top-left bookmark tabs and the full-scale sticker wordmark. */
+@media (min-width: 761px) {
+  .primary-album .album-cover-unit {
+    top: calc(-1 * var(--album-inset-top) - 328px);
+  }
+  .primary-album .album-cover-controls {
+    left: calc(19vw - 162px);
+  }
+  .primary-album .album-heading {
+    margin-top: 26px;
+    margin-bottom: 4px;
+    padding-left: 36px;
+    gap: clamp(14px, 1.5vw, 24px);
+  }
+}
+
+/* Optical sizing matching original 7.2vw (~100px glyph cap-height) album heading,
+   with subtle negative optical left/vertical margins so the sticker edge overhangs cleanly. */
+.primary-album .album-title.has-wordmark {
+  --wm-h: clamp(86px, 9.1vw, 150px);
+  --wm-w: min(100%, calc(var(--wm-h) * var(--wordmark-aspect, 3.099)));
+  flex: 0 0 auto;
+  height: var(--wm-h);
+  width: var(--wm-w);
+  margin-left: calc(var(--wm-w) * var(--wordmark-ink-left, 0.106) * -0.82);
+  margin-top: calc(var(--wm-h) * -0.09);
+  margin-bottom: calc(var(--wm-h) * -0.07);
+  overflow: visible;
+}
+
+.primary-album .album-title.has-wordmark[data-wordmark="album-ja"] {
+  --wm-h: clamp(80px, 8.4vw, 138px);
+  --wm-w: min(100%, calc(var(--wm-h) * var(--wordmark-aspect, 3.4932)));
+}
+
+.primary-album .album-title.has-wordmark::before {
+  background-position: left center;
+}
+
+/* Nestle the decorative clover softly behind bottom-left of the olive 超 character. */
+.primary-album .album-heading:has(.album-title.has-wordmark) > .album-title-clover {
+  left: -34px;
+  top: auto;
+  bottom: -10px;
+  width: clamp(72px, 6.8vw, 118px);
+  height: clamp(72px, 6.8vw, 118px);
+  opacity: .88;
+}
+
+/* Style the cross-language album subtitle as a cute tilted scrapbook mini-tag. */
+.primary-album .album-cover-note {
+  position: relative;
+  padding: 6px 15px;
+  border: 1.5px solid color-mix(in srgb, var(--theme) 62%, var(--paper));
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--theme) 11%, #fffdf7);
+  box-shadow: 0 2px 6px rgba(49, 44, 34, .09);
+  color: #353927;
+  font-size: clamp(11px, 1vw, 15px);
+  font-weight: 700;
+  letter-spacing: .1em;
+  line-height: 1.4;
+  transform: rotate(-2.5deg);
+}
+
+.primary-album .album-cover-note::after {
+  content: '';
+  position: absolute;
+  top: -6px;
+  right: -5px;
+  width: 11px;
+  height: 11px;
+  border-radius: 75% 15% 75% 15%;
+  background: var(--theme);
+  transform: rotate(12deg);
+  pointer-events: none;
+}
+
+/* Compact tabular date stamps fit cleanly inside narrow portrait polaroid footers. */
+.primary-album .album-photo-footer .album-photo-label {
+  font-size: 8.5px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: .04em;
+  color: #6c6f5f;
+}
+
+/* --- Section 4: About Amubis --- */
+
+/* Handwritten unoutlined Amubis wordmark with olive clover & twin leaves (附图 1). */
+.primary-personal .personal-name.has-wordmark {
+  --wm-h: clamp(48px, 4.4vw, 68px);
+  display: block;
+  height: var(--wm-h);
+  width: min(82vw, calc(var(--wm-h) * var(--wordmark-aspect, 2.9747)));
+  margin: 0 auto 14px;
+}
+
+.primary-personal .personal-bio {
+  display: inline-block;
+  max-width: 44ch;
+  padding: 4px 18px;
+  border-radius: 20px;
+  background: color-mix(in srgb, var(--theme) 9%, #fffdf7);
+  border: 1px solid color-mix(in srgb, var(--theme-dark) 20%, transparent);
+  color: var(--theme-dark);
+  font-size: 13px;
+  font-weight: 550;
+  line-height: 1.75;
+}
+
+.primary-personal .personal-journal-heading {
+  font-weight: 700;
+  color: #353927;
+  letter-spacing: .12em;
+}
+
+.primary-personal .personal-journal-date {
+  display: inline-block;
+  padding: 3px 10px;
+  margin-bottom: 12px;
+  border-radius: 6px;
+  background: color-mix(in srgb, var(--theme) 14%, var(--paper));
+  border: 1px solid color-mix(in srgb, var(--theme-dark) 12%, transparent);
+  color: var(--theme-dark);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .04em;
+}
+
+/* --- Tablet & Short-Desktop Refinements --- */
+
+@media (max-width: 1100px) and (min-width: 761px) {
+  body:not(.theme-preview) .primary-intro #hello-heading.has-wordmark {
+    --wm-h: clamp(82px, 9.2vw, 118px);
+  }
+  .primary-album .album-heading {
+    margin-top: 22px;
+    padding-left: 16px;
+  }
+  .primary-album .album-title.has-wordmark {
+    --wm-h: clamp(68px, 7.6vw, 96px);
+  }
+  .primary-album .album-title.has-wordmark[data-wordmark="album-ja"] {
+    --wm-h: clamp(62px, 7vw, 88px);
+  }
+  .primary-album .album-cover-note {
+    padding: 5px 11px;
+    font-size: 11px;
+  }
+}
+
+@media (max-height: 800px) and (min-width: 761px) {
+  body:not(.theme-preview) .primary-intro #hello-heading.has-wordmark {
+    --wm-h: clamp(84px, 8.6vw, 132px);
+  }
+  .primary-album .album-heading {
+    margin-top: 20px;
+    margin-bottom: 2px;
+  }
+  .primary-album .album-title.has-wordmark {
+    --wm-h: clamp(76px, 8.2vw, 126px);
+  }
+  .primary-album .album-title.has-wordmark[data-wordmark="album-ja"] {
+    --wm-h: clamp(70px, 7.6vw, 116px);
+  }
+}
+
+@media (max-height: 700px) and (min-width: 761px) {
+  body:not(.theme-preview) #model-heading.has-wordmark {
+    --wm-h: clamp(92px, 11.2vw, 158px);
+  }
+  body:not(.theme-preview) .hero > .scroll-cue {
+    bottom: 18px;
+    padding: 6px 15px 4px;
+  }
+}
+
+/* --- Mobile Safety --- */
+
+@media (max-width: 760px) {
+  body:not(.theme-preview) .hero > .scroll-cue {
+    bottom: 112px;
+    padding: 6px 14px 4px;
+    gap: 4px;
+  }
+  body:not(.theme-preview) .hero > .scroll-cue > span:not(.contrast-copy) {
+    font-size: 8.5px;
+    letter-spacing: .16em;
+  }
+  .primary-album .album-photo-footer .album-photo-label {
+    font-size: 7.5px;
+    letter-spacing: .02em;
+  }
+  body:not(.theme-preview) .hero-copy > .eyebrow {
+    padding: 4px 13px;
+    font-size: 8px;
+    letter-spacing: .2em;
+    margin-bottom: 10px;
+  }
+  body:not(.theme-preview) #model-heading.has-wordmark {
+    --wm-h: clamp(74px, 21vw, 116px);
+    width: min(92vw, calc(var(--wm-h) * var(--wordmark-aspect, 3.6321)));
+  }
+  body:not(.theme-preview) .primary-intro #hello-heading.has-wordmark {
+    --wm-h: clamp(72px, 20vw, 108px);
+    --wm-w: min(calc(100% + 32px), calc(var(--wm-h) * var(--wordmark-aspect, 3.0597)));
+  }
+  .primary-album .album-title.has-wordmark {
+    --wm-h: clamp(62px, 17vw, 94px);
+    --wm-w: min(100%, calc(var(--wm-h) * var(--wordmark-aspect, 3.099)));
+    margin-left: calc(var(--wm-w) * var(--wordmark-ink-left, 0.106) * -0.5);
+    margin-top: 0;
+    margin-bottom: 0;
+  }
+  .primary-album .album-title.has-wordmark[data-wordmark="album-ja"] {
+    --wm-h: clamp(56px, 15.5vw, 84px);
+    --wm-w: min(100%, calc(var(--wm-h) * var(--wordmark-aspect, 3.4932)));
+  }
+  .primary-album .album-heading:has(.album-title.has-wordmark) > .album-title-clover {
+    left: -16px;
+    bottom: -8px;
+    width: 56px;
+    height: 56px;
+  }
+  .primary-album .album-cover-note {
+    padding: 4px 11px;
+    font-size: 10px;
+  }
+  .primary-personal .personal-name.has-wordmark {
+    --wm-h: 50px;
+    width: min(82vw, calc(var(--wm-h) * var(--wordmark-aspect, 2.9747)));
+  }
+  .primary-personal .personal-bio {
+    font-size: 12px;
+    padding: 4px 14px;
+  }
+}

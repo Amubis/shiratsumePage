@@ -1,4 +1,5 @@
 import { cloverSVG, seededRandom } from './scene.js';
+import { applyWordmark } from './wordmarks.js';
 import { createAlbumPlayerMotion } from './album-player-motion.js';
 import { createAlbumPageMotion } from './album-page-motion.js';
 import { createAnonymousComments } from './comments.js';
@@ -130,6 +131,7 @@ export function createAlbum({ container, language = 'zh', modelId = 'shiratsume'
   const text = () => dictionary[locale];
   const altFor = (item) => typeof item.alt === 'string' ? item.alt : item.alt?.[locale] || item.alt?.zh || text().defaultAlt;
   const groupLabel = (key) => key === 'undated' ? text().unknown : key.replaceAll('-', ' / ');
+  const photoDateLabel = (takenAt) => { const day = dateKey(takenAt, 'day'); return day === 'undated' ? 'None' : day.replaceAll('-', '.'); };
   const root = element('div', 'album-desk');
   const back = element('div', 'album-paper layer-back');
   const middle = element('div', 'album-paper layer-middle');
@@ -501,7 +503,7 @@ export function createAlbum({ container, language = 'zh', modelId = 'shiratsume'
     root.setAttribute('data-photo-count', String(page?.items.length || 0));
     root.style.setProperty('--album-photo-count', String(page?.items.length || 0));
     root.classList.remove('view-month', 'view-year'); root.classList.add(`view-${view}`);
-    title.textContent = text().title; coverSmall.textContent = dictionary[locale === 'zh' ? 'ja' : 'zh'].title; filterButton.textContent = filter === 'all' ? text().all : text().current;
+    applyWordmark(title, text().title, { allowed: ['albumZh', 'albumJa'] }); coverSmall.textContent = dictionary[locale === 'zh' ? 'ja' : 'zh'].title; filterButton.textContent = filter === 'all' ? text().all : text().current;
     coverSmall.setAttribute('lang', locale === 'zh' ? 'ja' : 'zh-CN');
     filterButton.setAttribute('aria-label', `${text().toggle} · ${filterButton.textContent}`); filterButton.setAttribute('aria-pressed', String(filter === 'all'));
     previous.textContent = `↑ ${text().previous}`; next.textContent = `${text().next} ↓`; mode.textContent = view === 'month' ? text().smallerView : text().largerView;
@@ -545,7 +547,7 @@ export function createAlbum({ container, language = 'zh', modelId = 'shiratsume'
       setAspect(known || item.width, known ? 1 : item.height);
       bind(image, 'load', () => setAspect(image.naturalWidth, image.naturalHeight, true), cardBindings);
       if (image.complete && image.naturalWidth) setAspect(image.naturalWidth, image.naturalHeight);
-      const label = element('span', 'album-photo-label'); label.textContent = `PHOTO ${String(pageIndex + 1).padStart(2, '0')}-${String(index + 1).padStart(2, '0')}`;
+      const label = element('span', 'album-photo-label'); label.textContent = photoDateLabel(item.takenAt);
       card.append(image); if (!likesService) { card.append(label); wrapper.append(card); }
       nodes.push(wrapper); wrappers.push(wrapper); cards.push(card);
       prints.push(null);

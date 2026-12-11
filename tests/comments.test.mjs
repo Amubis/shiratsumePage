@@ -315,7 +315,7 @@ test('editable album captions, world and small cover labels reach the visitor in
   const f=documentFixture();
   const album=createAlbum({container:f.container,copy:{zh:{title:'影像手帐'},ja:{title:'映像ノート'}},media:[{id:'p',url:'./photo.jpg',sourceKind:'video-still',modelIds:['shiratsume'],takenAt:null,caption:{zh:'夏日的一天',ja:'夏の一日'},worldName:'Japan Shrine'}]});t.after(()=>album.destroy());
   assert.equal(f.find('.album-cover-note').textContent,'映像ノート');
-  assert.equal(f.find('.album-photo-label').textContent,'PHOTO 01-01');
+  assert.equal(f.find('.album-photo-label').textContent,'None');
   album.openPlayer(0);const caption=()=>f.doc.body.querySelector('.album-player-caption').textContent;
   const description=()=>f.doc.body.querySelector('.album-player-description').textContent;
   assert.equal(description(),'夏日的一天');assert.ok(caption().includes('Japan Shrine'));

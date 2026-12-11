@@ -1,4 +1,5 @@
 import { cloverSVG, createCloverScene, createHalftoneSVG, createHalftoneSeamSVG, halftoneShadowSVG, HALFTONE_GEOMETRY } from './scene.js';
+import { applyWordmark } from './wordmarks.js';
 import { createSidebar } from './sidebar.js';
 import { createContrastLayer } from './contrast.js';
 import { coverScale, exploreGrowthFrames, EXPLORE_TIMING } from './motion.js';
@@ -121,7 +122,8 @@ function renderTitle() {
   const model=MODELS[modelId];
   const configuredName=model.preview?model.name:activeGarden.modelProfile.name;
   const name=typeof configuredName==='object'?(configuredName[language] || configuredName.zh):configuredName;
-  $('#model-heading').textContent=name;
+  const spec=applyWordmark($('#model-heading'),name,{allowed:['shiratsumeHero'],enabled:!model.preview});
+  $('#hero-heading')?.classList.toggle('has-wordmark-title',Boolean(spec));
   document.title=`${name} · Avatar Portfolio`;
 }
 
@@ -193,7 +195,8 @@ function applyLanguage() {
   album?.setLanguage(language);
   const profile = activeGarden.modelProfile[language];
   $('.model-intro-eyebrow').textContent = profile.eyebrow;
-  $('#hello-heading').textContent = profile.heading;
+  const introWordmark = applyWordmark($('#hello-heading'), profile.heading, { allowed: ['shiratsume'], enabled: !MODELS[modelId].preview });
+  $('.primary-intro .model-intro-title')?.classList.toggle('has-wordmark-title', Boolean(introWordmark));
   $('.model-intro-lead').textContent = profile.lead;
   $('.model-intro-description').textContent = profile.description;
   introEntrance?.refresh();

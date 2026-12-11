@@ -1,4 +1,5 @@
 import { cloverSVG } from './scene.js';
+import { applyWordmark } from './wordmarks.js';
 import { DEFAULT_OWNER_PROFILE, localizeOwnerText, safeOwnerURL } from './owner-profile.js';
 import { createAnonymousComments, normalizeCommentsCopy } from './comments.js';
 import { createJournalViewer } from './journal-viewer.js';
@@ -285,7 +286,9 @@ export function createPersonalPage({ root, profile = DEFAULT_PERSONAL_PROFILE, l
       avatar.append(image);
     } else { avatar.setAttribute('role', 'img'); avatar.setAttribute('aria-label', copy.avatar); fallback(); }
     avatarWrap.append(glyph('personal-avatar-clover'), avatar, glyph('personal-avatar-sprout'));
-    const name = languageText('h2', 'personal-name personal-reveal', localizeOwnerText(data.name, locale) || localizeOwnerText(DEFAULT_OWNER_PROFILE.name, locale));
+    const nameText = localizeOwnerText(data.name, locale) || localizeOwnerText(DEFAULT_OWNER_PROFILE.name, locale);
+    const name = languageText('h2', 'personal-name personal-reveal', nameText);
+    applyWordmark(name, nameText, { allowed: ['amubis'] });
     name.id = 'personal-heading';
     const bio = languageText('p', 'personal-bio personal-reveal', localizeOwnerText(data.bio, locale)); bio.hidden = !bio.textContent;
     const links = element('div', 'personal-socials personal-reveal'); links.setAttribute('role', 'group'); links.setAttribute('aria-label', copy.links);

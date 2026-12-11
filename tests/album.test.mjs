@@ -324,6 +324,7 @@ test('heading uses the other language, page count and truthful large calendar la
  const f=fixture(t,{media:[sample('a','2026-11-03')]});
  assert.equal(f.find('album-cover-note').textContent,'超アルバム');
  assert.equal(f.find('album-page-status').textContent,'01 / 01');
+ assert.equal(f.find('album-photo-label').textContent,'2026.11.03');
  assert.equal(f.find('album-date-year').textContent,'2026');assert.equal(f.find('album-date-month').textContent,'11');
  f.api.setView('year');assert.equal(f.find('album-date-month').hidden,true);
  f.api.setLanguage('ja');assert.equal(f.find('album-cover-note').textContent,'超级相册');
@@ -332,6 +333,7 @@ test('heading uses the other language, page count and truthful large calendar la
 
 test('missing and empty capture dates use None without inventing a calendar label', t => {
  const f = fixture(t);
+ assert.equal(f.find('album-photo-label').textContent, 'None');
  assert.equal(f.find('album-date-year').textContent, 'None');
  assert.equal(f.find('album-date-month').hidden, true);
  assert.equal(f.find('album-date-mark').getAttribute('aria-label'), '日期待补充');
