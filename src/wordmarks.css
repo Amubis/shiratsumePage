@@ -39,27 +39,9 @@ body:not(.theme-preview) .site-brand-name {
   color: #23261e;
 }
 
-/* Crisp translucent cream capsule keeps the eyebrow legible over the moving video. */
+/* Keep the homepage eyebrow clean and borderless over the video. */
 body:not(.theme-preview) .hero-copy > .eyebrow {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 6px 20px;
   margin: 0 auto 12px;
-  border-radius: 999px;
-  background: rgba(246, 243, 239, .8);
-  border: 1px solid rgba(104, 109, 47, .24);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: #3d4227;
-  font-size: 11px;
-  font-weight: 650;
-  letter-spacing: .24em;
-  line-height: 1.4;
-}
-
-body:not(.theme-preview) .hero-copy > .eyebrow > .contrast-copy {
-  visibility: hidden !important;
 }
 
 /* Flat airy vector wordmark matches the homepage's flat clovers and halftone style,
@@ -92,55 +74,34 @@ body:not(.theme-preview) .hero-description {
   letter-spacing: .16em;
 }
 
-/* Flat translucent cream pill improves scroll-cue legibility over bright/dark video frames. */
+/* Keep the scroll cue borderless and airy with crisper type and a soft cream halo. */
 body:not(.theme-preview) .hero > .scroll-cue {
-  bottom: 30px;
-  gap: 6px;
-  padding: 8px 18px 6px;
-  border-radius: 999px;
-  background: rgba(246, 243, 239, .74);
-  border: 1px solid rgba(104, 109, 47, .18);
-  backdrop-filter: blur(8px);
-  -webkit-backdrop-filter: blur(8px);
-  color: #2c3020;
+  bottom: 34px;
+  gap: 8px;
+  color: #1f2219;
+  filter: drop-shadow(0 0 10px rgba(246, 243, 239, .85));
 }
 
 body:not(.theme-preview) .hero > .scroll-cue > span:not(.contrast-copy) {
   font-size: 10px;
   font-weight: 600;
-  letter-spacing: .2em;
+  letter-spacing: .22em;
 }
 
 body:not(.theme-preview) .hero > .scroll-cue .icon {
-  width: 18px;
-  height: 20px;
-}
-
-body:not(.theme-preview) .hero > .scroll-cue > .contrast-copy {
-  visibility: hidden !important;
+  width: 20px;
+  height: 24px;
 }
 
 /* --- Section 2: Model Intro --- */
 
-/* Cream pill protects 01 MEET SHIRATSUME. from merging into the halftone dot seam. */
+/* Keep 01 MEET SHIRATSUME. clean and borderless while staying crisp over the seam. */
 body:not(.theme-preview) .primary-intro .model-intro-copy > .section-number {
-  display: inline-flex;
-  align-items: center;
-  gap: 10px;
-  padding: 5px 15px 5px 13px;
-  margin: 0 0 14px;
-  border-radius: 999px;
-  background: rgba(246, 243, 239, .92);
-  border: 1px solid color-mix(in srgb, var(--theme-dark) 18%, transparent);
-  box-shadow: 0 2px 8px rgba(39, 41, 35, .06);
-  font-size: 16px;
-  line-height: 1.1;
+  margin-bottom: 14px;
 }
 
 body:not(.theme-preview) .primary-intro .model-intro-copy > .section-number > span {
-  font-size: 9px;
-  font-weight: 700;
-  letter-spacing: .2em;
+  font-weight: 650;
   color: var(--theme-dark);
 }
 
@@ -366,8 +327,7 @@ body:not(.theme-preview) .primary-intro .model-intro-copy > .text-link {
     --wm-h: clamp(92px, 11.2vw, 158px);
   }
   body:not(.theme-preview) .hero > .scroll-cue {
-    bottom: 18px;
-    padding: 6px 15px 4px;
+    bottom: 22px;
   }
 }
 
@@ -375,23 +335,16 @@ body:not(.theme-preview) .primary-intro .model-intro-copy > .text-link {
 
 @media (max-width: 760px) {
   body:not(.theme-preview) .hero > .scroll-cue {
-    bottom: 112px;
-    padding: 6px 14px 4px;
-    gap: 4px;
+    bottom: 118px;
+    gap: 6px;
   }
   body:not(.theme-preview) .hero > .scroll-cue > span:not(.contrast-copy) {
     font-size: 8.5px;
-    letter-spacing: .16em;
+    letter-spacing: .18em;
   }
   .primary-album .album-photo-footer .album-photo-label {
     font-size: 7.5px;
     letter-spacing: .02em;
-  }
-  body:not(.theme-preview) .hero-copy > .eyebrow {
-    padding: 4px 13px;
-    font-size: 8px;
-    letter-spacing: .2em;
-    margin-bottom: 10px;
   }
   body:not(.theme-preview) #model-heading.has-wordmark {
     --wm-h: clamp(74px, 21vw, 116px);
