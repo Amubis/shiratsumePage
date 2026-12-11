@@ -4,8 +4,8 @@
 
 ## 当前线上与交接状态
 
-- **开发分支**：从 `main` 继续；当前线上版本 **`1.0.1`**（对应发布提交 `73247ba`）。
-- **线上地址**：主站 `https://amubis.art/`，后台 `https://amubis.art/admin/`；GitHub Pages（`https://amubis.github.io/shiratsumePage/`）仅作只读静态浏览镜像。
+- **开发分支**：从 `main` 继续；当前线上版本 **`1.1.1`**（对应发布提交 `ee89866`）。
+- **线上地址**：主站 `https://amubis.art/`（[Cloudflare 部署 #48837977933](https://github.com/Amubis/shiratsumePage/actions/runs/48837977933)），后台 `https://amubis.art/admin/`；GitHub Pages（`https://amubis.github.io/shiratsumePage/`，[Pages 部署 #48837976688](https://github.com/Amubis/shiratsumePage/actions/runs/48837976688)）仅作只读静态浏览镜像。
 - **待跟进项**：站长新留言邮件绑定已启用（收件地址 `amubisxv@gmail.com`），首次真实送达需在收到下一条访客留言时核对 Gmail。
 
 ## 目录结构
@@ -39,7 +39,7 @@
 
 ## 验证与发布约定
 
-- 后续修改经必要验证后直接提交并推送到 `main`。
+- 后续修改经必要验证后直接提交并推送到 `main`；需要部署至 Cloudflare 主站时可通过本机已授权的 `gh workflow run cloudflare.yml --ref main` 按需触发。
 - 发布前必跑 `npm run test` 与 `npm run build`；推送后须确认 GitHub Actions（Pages 与 Cloudflare）运行成功并核对线上版本号，再报告“已部署”。
 - 自动化单测、HTTP 可访问性、浏览器视觉/媒体实测与移动真机验证须**分别如实报告**，不互相替代。
 
