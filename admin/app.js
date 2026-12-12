@@ -1,26 +1,41 @@
 import { extractPhotoMetadata } from '../src/photo-metadata.js';
 import { emailContactAddress, normalizeGardenContent, validateGardenContent, publicGardenContent, safeGardenURL } from '../src/garden-content.js';
 import { EDITOR_COPY_SECTIONS, editorCopySection, readEditorCopy, writeEditorCopy } from '../src/editor-copy-fields.js';
+import { closeActiveDateTimePicker, createDateTimeField, formatDisplayDate, localOffsetString, nowLocalIso, timeZoneKind } from './datetime-picker.js';
 
 const $ = (selector) => document.querySelector(selector);
 const STORAGE_KEY = 'garden-admin-json-draft-v1';
 const MODE_KEY = 'garden-admin-service-mode-v1';
 const COHORT_KEY = 'shiratsume-admin-session-additions-v1';
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const MAX_LOCAL_SNAPSHOTS = 2;
+const AUTO_SAVE_DELAY_MS = 1100;
+const PHOTO_SORT_OPTIONS = [
+  ['taken-desc', '拍摄时间 · 由新到旧'],
+  ['taken-asc', '拍摄时间 · 由旧到新'],
+  ['undated-first', '待补拍摄时间优先'],
+  ['added-desc', '导入顺序 · 最新在前'],
+  ['order', '草稿原始顺序'],
+];
 const sections = [
   ['overview', '⌂', '管理概览'], ['texts', '文', '页面文案'], ['owner', '◉', '作者资料'],
   ['outfits', '♧', '服装展示'], ['photos', '▧', '照片相册'], ['journal', '✎', '碎碎念'], ['messages', '◌', '消息中心'], ['settings', '⚙', '连接与备份'],
 ];
 const state = {
-  content: null, revision: null, authenticated: false, connected: false, session: null,
-  csrf: '', mediaBaseUrl: '', cloudAdminUrl: '', dirty: false, conflict: false, busy: false, section: 'overview',
+  content: null, revision: null, publishedRevision: null, publishedAt: null, snapshots: [], localSnapshots: [],
+  authenticated: false, connected: false, session: null,
+  csrf: '', mediaBaseUrl: '', cloudAdminUrl: '', dirty: false, conflict: false, busy: false, saving: false, publishing: false, saveError: '',
+  section: 'overview',
   selectedOutfit: null, selectedPhoto: null, selectedPost: null, selectedPhotos: new Set(), photoEditSequence: [],
-  photoFilter: 'published', photoSearch: '', textGroup: 'navigation', textLanguage: 'zh', textSearch: '',
-  photoCohort: 'all', journalCohort: 'all', additions: { media: new Set(), journal: new Set() },
-  jobs: [], running: 0, preview: false, localBackup: null, cloudMode: false,
+  photoFilter: 'published', photoSort: 'taken-desc', photoSearch: '', batchDraft: {}, batchExpanded: true,
+  textGroup: 'navigation', textLanguage: 'zh', textSearch: '',
+  photoCohort: 'all', journalCohort: 'all', journalFilter: 'all', journalSearch: '',
+  additions: { media: new Set(), journal: new Set() },
+  jobs: [], running: 0, preview: false, snapshotMenuOpen: false, localBackup: null, cloudMode: false,
   unreadCount: 0, messageView: 'all', messageType: '', messagesBusy: false, messagesError: '', replyDrafts: {},
 };
-let uid = 0, localTimer, previewTimer, toastTimer, contentEpoch = 0, viewLocked = false;
+let uid = 0, localTimer, autoSaveTimer, previewTimer, toastTimer, contentEpoch = 0, viewLocked = false;
+let inFlightSave = null, pendingSnapshotLabel = '';
 let photoEditorDialog = null, photoEditorOpener = null, photoEditorClosing = false, photoEditorMotion = null;
 const activeUploads = new Set();
 const previewToken = crypto.randomUUID?.() || `${Date.now()}-${Math.random()}`;
@@ -68,7 +83,9 @@ function recordSession(session) {
 }
 function lockPrivateView() {
   if (!viewLocked) { viewLocked = true; contentEpoch++; }
-  clearTimeout(localTimer); clearTimeout(previewTimer);
+  clearTimeout(localTimer); clearTimeout(autoSaveTimer); clearTimeout(previewTimer);
+  closeActiveDateTimePicker();
+  toggleSnapshotMenu(false);
   if ($('#confirm-dialog').open) $('#confirm-dialog').close('cancel');
   closePhotoEditor({ immediate: true, refreshGrid: false });
   $('#dialog-title').textContent = ''; $('#dialog-body').textContent = '';
@@ -80,11 +97,16 @@ function lockPrivateView() {
   $('#editor').replaceChildren(empty('请登录后管理内容', state.connected ? '使用管理员账号和密码登录后，才能查看草稿与管理消息。' : '云端管理连接已中断，重新连接并登录后可继续。', ...(!state.connected ? [button('重新连接', connect)] : [])));
 }
 function clearPrivateContent() {
-  contentEpoch++; clearTimeout(localTimer); clearTimeout(previewTimer);
+  contentEpoch++; clearTimeout(localTimer); clearTimeout(autoSaveTimer); clearTimeout(previewTimer);
+  pendingSnapshotLabel = '';
   for (const xhr of activeUploads) xhr.abort(); activeUploads.clear();
-  state.content = null; state.revision = null; state.localBackup = null; state.dirty = false; state.conflict = false; state.busy = false;
+  state.content = null; state.revision = null; state.publishedRevision = null; state.publishedAt = null;
+  state.snapshots = []; state.localSnapshots = [];
+  state.localBackup = null; state.dirty = false; state.conflict = false; state.busy = false; state.saving = false; state.publishing = false; state.saveError = '';
   state.selectedOutfit = state.selectedPhoto = state.selectedPost = null; state.selectedPhotos.clear(); state.photoEditSequence = [];
+  state.batchDraft = {};
   state.additions = { media: new Set(), journal: new Set() }; state.photoCohort = state.journalCohort = 'all';
+  state.journalFilter = 'all'; state.journalSearch = '';
   state.photoSearch = state.textSearch = ''; state.jobs = []; state.running = 0;
   state.replyDrafts = {}; state.unreadCount = 0;
   clearMessageCache();
@@ -206,17 +228,44 @@ function navigation() {
   }));
 }
 function selectSection(key) {
+  closeActiveDateTimePicker();
+  toggleSnapshotMenu(false);
   state.section = key; state.selectedPhoto = null; state.photoEditSequence = []; navigation(); render();
   if (key === 'messages') refreshMessages();
   $('#page-title').textContent = sections.find(([name]) => name === key)?.[2] || '管理概览';
   if (state.preview) setPreviewTarget(previewSection());
   if (window.innerWidth < 850) $('#editor').scrollIntoView({ block: 'start', behavior: 'smooth' });
 }
-function changed() {
+function recordLocalSnapshot(label = '本地快照') {
+  if (!state.content) return;
+  const serialized = JSON.stringify(state.content);
+  const existing = (state.localSnapshots || []).filter(item => JSON.stringify(item.content) !== serialized);
+  state.localSnapshots = [{
+    id: identifier('local-snap'), kind: 'manual', label, createdAt: new Date().toISOString(), revision: state.revision || '',
+    content: clone(state.content),
+    photoCount: state.content.media.length,
+    includedPhotoCount: state.content.media.filter(photo => photo.enabled).length,
+    journalCount: state.content.journal.length,
+    outfitCount: state.content.outfits.length,
+  }, ...existing].slice(0, MAX_LOCAL_SNAPSHOTS);
+}
+function activeSnapshots() {
+  return state.connected && state.authenticated ? (state.snapshots || []) : (state.localSnapshots || []);
+}
+function changed({ snapshotLabel = '' } = {}) {
   if (cloudLocked()) return;
-  state.dirty = true; updateChrome();
-  clearTimeout(localTimer); localTimer = setTimeout(persistLocal, 500);
+  state.dirty = true; state.saveError = '';
+  if (snapshotLabel) pendingSnapshotLabel = snapshotLabel;
+  updateChrome();
+  clearTimeout(localTimer); localTimer = setTimeout(persistLocal, 450);
   clearTimeout(previewTimer); previewTimer = setTimeout(postPreview, 250);
+  scheduleAutoSave();
+}
+function scheduleAutoSave(delay = AUTO_SAVE_DELAY_MS) {
+  clearTimeout(autoSaveTimer);
+  if (!state.content || !state.authenticated || !state.connected || state.conflict || state.publishing || !state.dirty) return;
+  if (state.jobs.some(job => ['queued', 'running'].includes(job.status))) return;
+  autoSaveTimer = setTimeout(() => { void saveDraft({ auto: true }); }, delay);
 }
 function persistLocal() {
   if (!state.content || cloudLocked()) return;
@@ -230,17 +279,41 @@ function updateChrome() {
   const locked = cloudLocked();
   if (locked) lockPrivateView(); else viewLocked = false;
   const uploadsActive = state.jobs.some(job => ['queued', 'running'].includes(job.status));
+  const online = state.connected && state.authenticated;
   $('#connection-label').textContent = state.connected ? state.authenticated ? (state.session?.mode === 'cloud' ? '云端已连接' : '本地服务已连接') : '等待登录' : locked ? '云端未连接 · 已锁定' : '未连接 API · 仅本地编辑';
-  $('#connection-dot').classList.toggle('online', state.connected && state.authenticated);
+  $('#connection-dot').classList.toggle('online', online);
   $('#logout').hidden = locked || !state.authenticated || state.session?.mode === 'local';
-  const label = locked ? '登录后管理' : !state.content ? '尚未载入' : state.conflict ? '版本冲突 · 请重新载入' : state.busy ? '正在处理…' : state.dirty ? '有未保存的编辑' : state.connected && state.authenticated ? '草稿已同步' : '仅浏览器草稿';
-  $('#save-state').textContent = label; $('#save-state').classList.toggle('dirty', state.dirty || state.conflict);
-  $('#save-draft').disabled = !state.content || !state.authenticated || !state.connected || state.busy || state.conflict || uploadsActive;
-  $('#publish').disabled = !state.content || !state.authenticated || !state.connected || state.busy || state.conflict || state.dirty || uploadsActive;
-  const photoSave = $('#photo-editor-save');
-  if (photoSave) { photoSave.disabled = $('#save-draft').disabled; photoSave.textContent = state.busy ? '正在保存…' : '保存草稿'; }
+  const hasUnpublished = Boolean(online && state.revision && state.publishedRevision && state.revision !== state.publishedRevision);
+  const label = locked ? '登录后管理'
+    : !state.content ? '尚未载入'
+    : state.conflict ? '版本冲突 · 请重新载入'
+    : state.publishing ? '正在发布…'
+    : state.saving ? '正在自动保存…'
+    : state.saveError ? `保存暂停：${state.saveError}`
+    : uploadsActive && state.dirty ? '上传完成后将自动保存'
+    : state.dirty ? (online ? '等待自动保存…' : '仅浏览器草稿')
+    : online ? (hasUnpublished ? '草稿已自动保存 · 有未发布更改' : '已自动保存 · 与网站一致')
+    : '仅浏览器草稿';
+  $('#save-state').textContent = label;
+  $('#save-state').classList.toggle('dirty', state.dirty || state.conflict || Boolean(state.saveError) || hasUnpublished);
+  $('#save-state').classList.toggle('error', Boolean(state.saveError) || state.conflict);
+  $('#save-draft').hidden = !state.saveError;
+  $('#save-draft').disabled = !state.content || !online || state.saving || state.publishing || state.conflict || uploadsActive;
+  $('#publish').disabled = !state.content || !online || state.publishing || state.conflict || uploadsActive;
+  $('#publish').textContent = state.publishing ? '正在发布…' : '发布到网站';
+  const snapList = activeSnapshots();
+  const snapToggle = $('#snapshots-toggle');
+  if (snapToggle) {
+    snapToggle.disabled = locked || !state.content || state.publishing || state.conflict || uploadsActive;
+    snapToggle.textContent = `快照撤回 (${snapList.length})`;
+    snapToggle.setAttribute('aria-expanded', String(state.snapshotMenuOpen));
+  }
+  if (state.snapshotMenuOpen) renderSnapshotMenu();
   const photoSaveState = $('#photo-editor-save-state');
-  if (photoSaveState) photoSaveState.textContent = label;
+  if (photoSaveState) {
+    photoSaveState.textContent = label;
+    photoSaveState.classList.toggle('dirty', state.dirty || state.conflict || Boolean(state.saveError));
+  }
   $('#preview-toggle').disabled = locked || !state.content;
   $('#json-import').disabled = locked;
   let ownerHome = $('#owner-home-entry');
@@ -248,8 +321,153 @@ function updateChrome() {
     ownerHome = node('a', { id: 'owner-home-entry', class: 'button secondary', href: '../?owner=1', target: '_blank', rel: 'noopener' }, '打开站长主页');
     $('.topbar-actions').append(ownerHome);
   }
-  if (ownerHome) ownerHome.hidden = locked || !state.connected || !state.authenticated;
+  if (ownerHome) ownerHome.hidden = locked || !online;
   navigation();
+}
+function positionSnapshotMenu() {
+  const menu = $('#snapshots-menu'), toggle = $('#snapshots-toggle');
+  if (!menu || !toggle || menu.hidden) return;
+  const rect = toggle.getBoundingClientRect();
+  const vw = window.innerWidth, vh = window.innerHeight, margin = 12;
+  const width = Math.min(390, vw - margin * 2);
+  menu.style.width = `${Math.round(width)}px`;
+  const height = menu.getBoundingClientRect().height || 240;
+  let left = rect.right - width;
+  if (left < margin) left = margin;
+  if (left + width > vw - margin) left = Math.max(margin, vw - width - margin);
+  let top = rect.bottom + 8;
+  if (top + height > vh - margin && rect.top - height - 8 >= margin) top = rect.top - height - 8;
+  else if (top + height > vh - margin) top = Math.max(margin, vh - height - margin);
+  menu.style.left = `${Math.round(left)}px`;
+  menu.style.top = `${Math.round(top)}px`;
+}
+function toggleSnapshotMenu(open = !state.snapshotMenuOpen) {
+  const menu = $('#snapshots-menu'), toggle = $('#snapshots-toggle');
+  if (!menu || !toggle) return;
+  state.snapshotMenuOpen = Boolean(open) && !cloudLocked() && Boolean(state.content);
+  menu.hidden = !state.snapshotMenuOpen;
+  toggle.setAttribute('aria-expanded', String(state.snapshotMenuOpen));
+  if (state.snapshotMenuOpen) {
+    renderSnapshotMenu();
+    positionSnapshotMenu();
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(positionSnapshotMenu);
+  }
+}
+function renderSnapshotItems(target) {
+  const list = activeSnapshots();
+  const online = state.connected && state.authenticated;
+  const header = node('div', { class: 'snapshots-header' },
+    node('div', {}, node('strong', {}, '撤回快照（最多保留 2 份）'), node('p', { class: 'small-note' }, online ? '每次编辑前与发布前都会自动留存；撤回不会立即改写线上网站。' : '当前为离线浏览器模式，快照暂存于本次会话。')),
+    button('存为快照', () => createManualSnapshot(), 'secondary small', { disabled: !state.content || state.saving || state.publishing || state.conflict }));
+  const cards = list.length ? list.map(snap => node('div', { class: 'snapshot-card' },
+    node('div', { class: 'snapshot-meta' },
+      node('strong', {}, snap.label || '历史快照'),
+      node('span', { class: 'small-note' }, `${snap.createdAt ? formatDate(snap.createdAt) : '历史版本'} · 照片 ${snap.photoCount}（纳入 ${snap.includedPhotoCount}）· 碎碎念 ${snap.journalCount}`)),
+    button('撤回至此版本', () => restoreSnapshot(snap), 'secondary small', { disabled: state.publishing || state.conflict })))
+    : [node('p', { class: 'small-note snapshot-empty' }, '还没有可撤回快照。开始编辑、发布或点击「存为快照」后会自动保留最近 2 份。')];
+  target.replaceChildren(header, ...cards);
+}
+function renderSnapshotMenu() {
+  const menu = $('#snapshots-menu');
+  if (!menu) return;
+  renderSnapshotItems(menu);
+  if (state.snapshotMenuOpen) positionSnapshotMenu();
+}
+async function createManualSnapshot() {
+  if (!state.content || cloudLocked()) return;
+  if (!state.connected || !state.authenticated) {
+    recordLocalSnapshot('手动快照');
+    updateChrome();
+    if (state.section === 'settings') render();
+    toast('已保存一份本地撤回快照。');
+    return;
+  }
+  if (state.dirty) {
+    const ok = await saveDraft({ quiet: true });
+    if (!ok) return;
+  }
+  state.busy = true; updateChrome();
+  try {
+    const result = await api('/api/admin/snapshots', { method: 'POST', body: { revision: state.revision, label: '手动快照' } });
+    state.snapshots = Array.isArray(result.snapshots) ? result.snapshots : state.snapshots;
+    if (state.section === 'settings') render();
+    toast('已保存手动快照（最多保留 2 份）。');
+  } catch (error) { reportError(error, '保存快照失败：'); }
+  finally { state.busy = false; updateChrome(); }
+}
+async function restoreSnapshot(snap) {
+  if (!snap || !state.content || cloudLocked()) return;
+  toggleSnapshotMenu(false);
+  const when = snap.createdAt ? formatDate(snap.createdAt) : '历史时间';
+  if (!await confirmAction(`撤回至「${snap.label || '历史快照'}」？`, `将草稿恢复到 ${when}（照片 ${snap.photoCount} 张、碎碎念 ${snap.journalCount} 条）。\n\n恢复前的当前草稿会自动留存为一份撤回快照；线上公开网站暂不变动，确认无误后再点「发布到网站」。`, '撤回草稿')) return;
+  if (cloudLocked()) return;
+  if (!state.connected || !state.authenticated) {
+    const found = (state.localSnapshots || []).find(item => item.id === snap.id);
+    if (!found) return;
+    const previous = clone(state.content);
+    state.localSnapshots = (state.localSnapshots || []).filter(item => item.id !== snap.id);
+    installContent(found.content, state.revision);
+    const serialized = JSON.stringify(previous);
+    state.localSnapshots = [{
+      id: identifier('local-snap'), kind: 'restore', label: '撤回前快照', createdAt: new Date().toISOString(), revision: state.revision || '',
+      content: previous, photoCount: previous.media.length, includedPhotoCount: previous.media.filter(p => p.enabled).length, journalCount: previous.journal.length, outfitCount: previous.outfits.length,
+    }, ...state.localSnapshots.filter(item => JSON.stringify(item.content) !== serialized)].slice(0, MAX_LOCAL_SNAPSHOTS);
+    state.dirty = true; persistLocal(); updateChrome(); render();
+    toast('已撤回至所选本地快照。');
+    return;
+  }
+  if (state.dirty) {
+    const ok = await saveDraft({ quiet: true });
+    if (!ok) return;
+  }
+  state.busy = true; updateChrome();
+  try {
+    const result = await api('/api/admin/snapshots/restore', { method: 'POST', body: { id: snap.id, revision: state.revision } });
+    state.snapshots = Array.isArray(result.snapshots) ? result.snapshots : state.snapshots;
+    if (result.publishedRevision !== undefined) state.publishedRevision = result.publishedRevision;
+    if (result.publishedAt !== undefined) state.publishedAt = result.publishedAt;
+    installContent(result.content, result.revision);
+    persistLocal();
+    toast(`已撤回至「${snap.label || '历史快照'}」。确认预览后可点击「发布到网站」。`);
+  } catch (error) { reportError(error, '撤回快照失败：'); }
+  finally { state.busy = false; updateChrome(); }
+}
+function friendlyValidationError(error, content = state.content) {
+  const mediaMatch = /^media\.(\d+)\.(takenAt|url|thumbnail) (.+)$/.exec(error);
+  if (mediaMatch) {
+    const photo = content?.media?.[Number(mediaMatch[1])];
+    const title = photo ? photoName(photo) : `第 ${Number(mediaMatch[1]) + 1} 张照片`;
+    const fieldLabel = { takenAt: '拍摄时间', url: '展示图地址', thumbnail: '缩略图地址' }[mediaMatch[2]] || mediaMatch[2];
+    return `照片「${title}」的${fieldLabel}${mediaMatch[3].replace(/^的/, '')}`;
+  }
+  const journalMatch = /^journal\.(\d+)\.(createdAt|images\.\d+\.url) (.+)$/.exec(error);
+  if (journalMatch) {
+    const post = content?.journal?.[Number(journalMatch[1])];
+    const title = post ? (localizedValue(post.title) || localizedValue(post.body).slice(0, 18) || `第 ${Number(journalMatch[1]) + 1} 条`) : `第 ${Number(journalMatch[1]) + 1} 条`;
+    const fieldLabel = journalMatch[2] === 'createdAt' ? '记录时间' : '配图地址';
+    return `碎碎念「${title}」的${fieldLabel}${journalMatch[3].replace(/^的/, '')}`;
+  }
+  const outfitMatch = /^outfits\.(\d+)\.(front|back) (.+)$/.exec(error);
+  if (outfitMatch) {
+    const outfit = content?.outfits?.[Number(outfitMatch[1])];
+    const title = outfit ? (localizedValue(outfit.label) || `第 ${Number(outfitMatch[1]) + 1} 套`) : `第 ${Number(outfitMatch[1]) + 1} 套`;
+    return `服装「${title}」的${outfitMatch[2] === 'front' ? '正面' : '背面'}图片地址不可用。`;
+  }
+  const socialMatch = /^owner\.socials\.(\w+) (.+)$/.exec(error);
+  if (socialMatch) {
+    const names = { xiaohongshu: '小红书', x: 'X / Twitter', vrchat: 'VRChat', pixiv: 'Pixiv' };
+    return `作者资料中「${names[socialMatch[1]] || socialMatch[1]}」主页地址不可用。`;
+  }
+  const contactMatch = /^owner\.contacts\.(\d+)\.url (.+)$/.exec(error);
+  if (contactMatch) return `第 ${Number(contactMatch[1]) + 1} 条联系方式的链接地址不可用。`;
+  if (error.startsWith('owner.avatar ')) return '作者头像地址不可用。';
+  if (error.startsWith('owner.journal.url ')) return '外部碎碎念链接地址不可用。';
+  if (error.startsWith('settings.publicSiteUrl ')) return '公开网站地址不可用。';
+  if (error.startsWith('settings.mediaBaseUrl ')) return '图片基础地址不可用。';
+  return error;
+}
+function friendlyValidationErrors(errors, content = state.content) {
+  return errors.map(error => friendlyValidationError(error, content));
 }
 async function api(path, { method = 'GET', body, csrf = method !== 'GET' } = {}) {
   const epoch = contentEpoch;
@@ -286,9 +504,10 @@ function reportError(error, context = '') {
 }
 function installContent(input, revision = null) {
   if (cloudLocked()) return;
-  clearTimeout(localTimer);
-  state.content = normalizeGardenContent(input); state.revision = revision; state.dirty = false; state.conflict = false;
-  state.selectedPhotos.clear(); state.selectedPhoto = null; state.photoEditSequence = []; state.selectedOutfit = null; state.selectedPost = null;
+  clearTimeout(localTimer); clearTimeout(autoSaveTimer);
+  pendingSnapshotLabel = '';
+  state.content = normalizeGardenContent(input); state.revision = revision; state.dirty = false; state.conflict = false; state.saveError = '';
+  state.selectedPhotos.clear(); state.batchDraft = {}; state.selectedPhoto = null; state.photoEditSequence = []; state.selectedOutfit = null; state.selectedPost = null;
   updateChrome(); render(); postPreview();
 }
 async function loadContent({ discard = false } = {}) {
@@ -298,6 +517,9 @@ async function loadContent({ discard = false } = {}) {
   try {
     const result = await api('/api/admin/content');
     state.mediaBaseUrl = result.mediaBaseUrl || state.session?.mediaBaseUrl || '';
+    state.snapshots = Array.isArray(result.snapshots) ? result.snapshots : [];
+    state.publishedRevision = result.publishedRevision || null;
+    state.publishedAt = result.publishedAt || null;
     if (state.dirty) persistLocal();
     installContent(result.content, result.revision); $('#banner').hidden = true;
     offerBackup(); toast('已载入最新草稿。');
@@ -387,44 +609,88 @@ function showAuth() {
   });
   target.replaceChildren(node('h2', {}, '登录内容管理'), node('p', { class: 'muted' }, '使用管理员账号和密码登录，管理草稿、上传图片与发布内容。'), form);
 }
-async function saveDraft() {
-  if ($('#save-draft').disabled) return;
+async function saveDraft({ auto = false, quiet = false, snapshotLabel = '' } = {}) {
+  clearTimeout(autoSaveTimer);
+  if (inFlightSave) {
+    const previousOk = await inFlightSave;
+    if (!previousOk || !state.dirty) return previousOk;
+  }
+  if (!state.content || !state.authenticated || !state.connected || state.conflict || state.publishing) return false;
+  if (state.jobs.some(job => ['queued', 'running'].includes(job.status))) return false;
   const errors = validateGardenContent(state.content);
-  if (errors.length) { showValidation(errors); return; }
-  state.busy = true; updateChrome();
+  if (errors.length) {
+    const friendly = friendlyValidationErrors(errors, state.content);
+    state.saveError = friendly[0];
+    updateChrome();
+    if (!auto) showValidation(friendly);
+    return false;
+  }
+  const label = snapshotLabel || pendingSnapshotLabel;
+  pendingSnapshotLabel = '';
+  state.saving = true; state.saveError = ''; updateChrome();
   const snapshot = clone(state.content), previousJSON = JSON.stringify(state.content);
-  try {
-    const result = await api('/api/admin/content', { method: 'PUT', body: { content: snapshot, revision: state.revision } });
-    state.revision = result.revision;
-    // Editing remains possible while saving. Do not overwrite keystrokes typed after the request began.
-    if (JSON.stringify(state.content) === previousJSON) {
-      state.content = normalizeGardenContent(result.content || snapshot); state.dirty = false;
-      if (state.section === 'owner') render();
+  const run = (async () => {
+    try {
+      const result = await api('/api/admin/content', { method: 'PUT', body: { content: snapshot, revision: state.revision, ...(label ? { snapshotLabel: label } : {}) } });
+      state.revision = result.revision;
+      if (Array.isArray(result.snapshots)) state.snapshots = result.snapshots;
+      if (result.publishedRevision !== undefined) state.publishedRevision = result.publishedRevision;
+      if (result.publishedAt !== undefined) state.publishedAt = result.publishedAt;
+      // Editing remains possible while saving. Do not overwrite keystrokes typed after the request began.
+      if (JSON.stringify(state.content) === previousJSON) {
+        state.content = normalizeGardenContent(result.content || snapshot); state.dirty = false; state.saveError = '';
+      }
+      persistLocal();
+      if (!auto && !quiet) toast('草稿已保存。');
+      return true;
+    } catch (error) {
+      if (error.stale) return false;
+      state.saveError = error.message || '保存失败';
+      if (label) pendingSnapshotLabel ||= label;
+      if (auto && error.status !== 409 && error.status !== 401 && error.status !== 403 && !error.offline) {
+        toast(`自动保存失败：${error.message}`, true);
+      } else {
+        reportError(error, auto ? '自动保存失败：' : '保存失败：');
+      }
+      return false;
+    } finally {
+      state.saving = false;
+      inFlightSave = null;
+      updateChrome();
+      if (state.dirty && !state.saveError && !state.conflict) scheduleAutoSave(500);
     }
-    persistLocal(); toast('草稿已保存。检查预览后，可单独发布到网站。');
-  } catch (error) { reportError(error, '保存失败：'); }
-  finally { state.busy = false; updateChrome(); }
+  })();
+  inFlightSave = run;
+  return run;
 }
 async function publish() {
   if ($('#publish').disabled) return;
   const errors = validateGardenContent(state.content);
-  if (errors.length) { showValidation(errors); return; }
+  if (errors.length) { showValidation(typeof friendlyValidationErrors === 'function' ? friendlyValidationErrors(errors, state.content) : errors); return; }
   const totalPhotoCount = state.content.media.length;
   const photoCount = state.content.media.filter(item => item.enabled).length, omittedPhotoCount = totalPhotoCount - photoCount;
   const postCount = state.content.journal.filter(item => item.published).length;
-  const omittedNote = omittedPhotoCount ? `另有 ${omittedPhotoCount} 张照片未纳入相册，本次不会显示。若要显示，请先在照片相册中选择它们并点击「纳入相册」，再保存草稿。` : '所有照片均已纳入相册。';
-  if (!await confirmAction('将草稿发布到网站？', `相册将显示 ${photoCount} 张照片。${omittedNote}\n\n同时发布已保存的全部文案、作者资料、服装及 ${postCount} 条已勾选碎碎念。`, '确认发布')) return;
+  const omittedNote = omittedPhotoCount ? `另有 ${omittedPhotoCount} 张照片未纳入相册，本次不会显示。若要显示，请先在照片相册中选择它们并点击「纳入相册」。` : '所有照片均已纳入相册。';
+  if (!await confirmAction('将当前内容发布到网站？', `相册将显示 ${photoCount} 张照片。${omittedNote}\n\n同时发布全部文案、作者资料、服装及 ${postCount} 条已勾选碎碎念。发布前的线上版本会自动保存为可撤回快照。`, '确认发布')) return;
   if (cloudLocked()) return;
-  state.busy = true; updateChrome();
+  if ((state.dirty || state.saving) && typeof saveDraft === 'function') {
+    const saved = await saveDraft({ quiet: true });
+    if (!saved) return;
+  }
+  state.busy = true; state.publishing = true; updateChrome();
   try {
     const result = await api('/api/admin/publish', { method: 'POST', body: { revision: state.revision } });
     if (result.published !== true) throw new Error('服务端未确认发布成功，请检查后重试。');
     if (result.revision !== undefined) state.revision = result.revision;
+    if (result.publishedRevision !== undefined) state.publishedRevision = result.publishedRevision;
+    else state.publishedRevision = state.revision;
+    if (result.publishedAt !== undefined) state.publishedAt = result.publishedAt;
+    if (Array.isArray(result.snapshots)) state.snapshots = result.snapshots;
     const publishedPhotoCount = Array.isArray(result.content?.media) ? result.content.media.length : photoCount;
     const excludedPhotoCount = Math.max(0, totalPhotoCount - publishedPhotoCount);
     persistLocal(); toast(`发布成功：相册 ${publishedPhotoCount} 张照片，${excludedPhotoCount} 张未纳入相册。刷新已打开的网站查看。`);
   } catch (error) { reportError(error, '发布失败：'); }
-  finally { state.busy = false; updateChrome(); }
+  finally { state.busy = false; state.publishing = false; updateChrome(); }
 }
 function showValidation(errors) {
   banner(`内容尚有 ${errors.length} 项需要检查：${errors.slice(0, 4).join('；')}${errors.length > 4 ? '…' : ''}`, true);
@@ -444,10 +710,11 @@ async function importJSON(file) {
     const input = JSON.parse(await file.text());
     if (cloudLocked()) return;
     const errors = validateGardenContent(input);
-    if (errors.length) throw new Error(errors.slice(0, 5).join('；'));
-    if (!await confirmAction('导入 JSON 草稿？', '这会替换当前编辑，但不会自动保存到服务端或发布。图片引用仍需要对应的存储服务。', '导入草稿')) return;
+    if (errors.length) throw new Error(friendlyValidationErrors(errors, input).slice(0, 5).join('；'));
+    if (!await confirmAction('导入 JSON 草稿？', '这会替换当前草稿（导入前会自动保留一份撤回快照），不会自动发布到公开网站。图片引用仍需要对应的存储服务。', '导入草稿')) return;
     if (cloudLocked()) return;
-    const revision = state.revision; installContent(input, revision); changed(); toast('JSON 已导入，请检查后保存草稿。');
+    if (!state.connected || !state.authenticated) recordLocalSnapshot('导入前快照');
+    const revision = state.revision; installContent(input, revision); changed({ snapshotLabel: '导入 JSON 前' }); toast('JSON 已导入，将自动保存为草稿。');
   } catch (error) { toast(`无法导入：${error.message}`, true); }
 }
 function formatDate(value) {
@@ -469,15 +736,16 @@ function render() {
 function renderOverview() {
   const { media, outfits, journal } = state.content;
   return [
-    node('section', { class: 'welcome' }, node('h2', {}, '管理你的展示内容'), node('p', {}, '修改页面文案、整理照片与服装、记录碎碎念。先保存草稿并检查预览，再发布到网站。'), node('span', { class: 'big-clover', 'aria-hidden': 'true' }, '✤')),
+    node('section', { class: 'welcome' }, node('h2', {}, '管理你的展示内容'), node('p', {}, '修改页面文案、整理照片与服装、记录碎碎念。编辑会自动保存至草稿并保留 2 份撤回快照，随时可一键发布到网站。'), node('span', { class: 'big-clover', 'aria-hidden': 'true' }, '✤')),
     node('div', { class: 'stats' }, ...[
       ['照片相册', media.length, `${media.filter(item => item.enabled).length} 张纳入相册`, 'photos'], ['服装展示', outfits.length, '正面 · 背面 · 校准', 'outfits'],
-      ['碎碎念', journal.length, `${journal.filter(item => item.published).length} 条已勾选发布`, 'journal'], ['语言版本', 2, '中文 · 日本語', 'texts'],
-    ].map(([label, amount, detail, section]) => node('section', { class: 'stat' }, node('span', { class: 'stat-label' }, label), node('span', { class: 'stat-number' }, amount), node('div', { class: 'stat-detail' }, detail), node('button', { type: 'button', class: 'text-button', style: 'margin-top:14px', onclick: () => selectSection(section) }, '开始整理 →')))),
+      ['碎碎念', journal.length, `${journal.filter(item => item.published).length} 条已勾选发布`, 'journal'],
+      ['未读留言', state.unreadCount, state.unreadCount ? '有新访客留言待查看' : '暂无未读留言', 'messages'],
+    ].map(([label, amount, detail, section]) => node('section', { class: 'stat' }, node('span', { class: 'stat-label' }, label), node('span', { class: 'stat-number' }, amount), node('div', { class: 'stat-detail' }, detail), node('button', { type: 'button', class: 'text-button', style: 'margin-top:14px', onclick: () => selectSection(section) }, section === 'messages' ? '前往查看 →' : '开始整理 →')))),
     panel(node('h2', {}, '一次轻松的更新'), node('div', { class: 'steps' }, ...[
-      ['01 / 整理', '把喜欢的日常放进来', '批量导入照片，自动读取世界与拍摄时间；新照片会先进入草稿。'],
-      ['02 / 检查', '让文字和画面刚刚好', '编辑中日文案、调整服装，再打开旁边的网站预览。'],
-      ['03 / 发布', '准备好了，再分享', '先保存草稿，确认发布勾选，最后发布到网站。'],
+      ['01 / 整理', '把喜欢的日常放进来', '批量导入照片，自动读取世界与拍摄时间；编辑会自动保存为私有草稿。'],
+      ['02 / 检查', '让文字和画面刚刚好', '用日历调整日期时间、整理文案与服装，需要时可通过顶部「快照撤回」回退。'],
+      ['03 / 发布', '准备好了，再分享', '确认预览无误后，直接点击「发布到网站」即可更新公开页面。'],
     ].map(([number, heading, description]) => node('div', {}, node('span', { class: 'step-number' }, number), node('h3', {}, heading), node('p', {}, description))))),
     panel(node('h3', {}, '当前连接'), node('p', { class: 'muted' }, state.connected && state.authenticated ? `${state.session?.mode === 'cloud' ? '云端' : '本地'}管理服务已连接。当前草稿版本：${state.revision ?? '未保存'}。` : '管理 API 尚未连接或尚未登录。编辑可以备份为 JSON；线上内容不会改变。'), node('div', { class: 'row-actions' }, button('连接与备份', () => selectSection('settings')), button('导出当前 JSON', exportJSON))),
   ];
@@ -538,13 +806,22 @@ function renderOwner() {
   }
   renderContacts();
   const journalOptions = [['placeholder', '保留占位提示'], ['feed', '展示已发布碎碎念'], ['link', '链接到外部页面'], ['hidden', '隐藏碎碎念入口']];
+  const avatarPreview = image(owner.avatar, '作者头像', 'avatar-image');
+  const externalJournalField = field('外部碎碎念链接', owner.journal?.url, value => { owner.journal ||= {}; owner.journal.url = value || null; }, { placeholder: 'https://…' });
+  const syncExternalJournal = () => { externalJournalField.hidden = (owner.journal?.mode || 'placeholder') !== 'link'; };
+  syncExternalJournal();
   return [intro('作者资料', '头像、简介和平台主页会同步到顶部作者资料与个人名片。'),
-    panel(node('div', { class: 'avatar-editor' }, image(owner.avatar, '作者头像', 'avatar-image'), node('div', {}, upload, node('p', { class: 'small-note' }, '建议使用正方形图片。上传后保存草稿，再发布。'))),
-      field('头像图片地址', owner.avatar, value => { owner.avatar = value; }, { placeholder: 'media/… 或 https://…' }),
+    panel(node('div', { class: 'avatar-editor' }, avatarPreview, node('div', {}, upload, node('p', { class: 'small-note' }, '建议使用正方形图片。上传后会自动保存草稿，确认后发布即可。'))),
+      field('头像图片地址', owner.avatar, value => {
+        owner.avatar = value;
+        const source = safeImageUrl(value);
+        avatarPreview.classList.remove('image-unavailable');
+        if (source) avatarPreview.src = source; else avatarPreview.removeAttribute('src');
+      }, { placeholder: 'media/… 或 https://…' }),
       node('div', { class: 'field-grid' }, localizedFields('作者名字', owner, 'name'), localizedFields('个人简介', owner, 'bio', { multiline: true }))),
     panel(node('h2', {}, '平台主页'), node('p', { class: 'muted' }, '填写你的个人主页地址；留空的平台不会显示。'), node('div', { class: 'field-grid' }, ...[['xiaohongshu', '小红书'], ['x', 'X / Twitter'], ['vrchat', 'VRChat'], ['pixiv', 'Pixiv']].map(([key, title]) => field(title, owner.socials?.[key], value => { owner.socials ||= {}; owner.socials[key] = value; }, { placeholder: 'https://…' })))),
     panel(node('h2', {}, '其他联系方式'), contactList, button('＋ 添加联系方式', () => { owner.contacts.push({ label: '', url: '' }); changed(); renderContacts(); })),
-    panel(node('h2', {}, '碎碎念入口'), field('展示方式', owner.journal?.mode || 'placeholder', value => { owner.journal ||= {}; owner.journal.mode = value; }, { options: journalOptions }), field('外部碎碎念链接', owner.journal?.url, value => { owner.journal ||= {}; owner.journal.url = value || null; }, { placeholder: '选择「链接到外部页面」时使用' }), button('去编辑碎碎念 →', () => selectSection('journal'))),
+    panel(node('h2', {}, '碎碎念入口'), field('展示方式', owner.journal?.mode || 'placeholder', value => { owner.journal ||= {}; owner.journal.mode = value; syncExternalJournal(); }, { options: journalOptions }), externalJournalField, button('去编辑碎碎念 →', () => selectSection('journal'))),
   ];
 }
 
@@ -617,14 +894,42 @@ function renderOutfits() {
 function photoName(item) { return localizedValue(item.caption) || item.worldName || item.originalName || localizedValue(item.alt) || '未命名照片'; }
 function filteredPhotos() {
   const query = state.photoSearch.trim().toLowerCase();
-  return state.content.media.filter(item => (state.photoFilter === 'all' || (state.photoFilter === 'published' ? item.enabled : !item.enabled)) && matchesCohort('media', item, state.photoCohort) && (!query || `${photoName(item)} ${localizedValue(item.alt)} ${item.worldId} ${item.modelIds.join(' ')}`.toLowerCase().includes(query)));
+  const textOf = value => typeof value === 'string' ? value : `${value?.zh || ''} ${value?.ja || ''}`;
+  const matches = state.content.media.map((item, index) => ({ item, index })).filter(({ item }) => {
+    if (!(state.photoFilter === 'all' || (state.photoFilter === 'published' ? item.enabled : !item.enabled))) return false;
+    if (!matchesCohort('media', item, state.photoCohort)) return false;
+    if (!query) return true;
+    const haystack = `${photoName(item)} ${textOf(item.caption)} ${textOf(item.alt)} ${item.worldName || ''} ${item.worldId || ''} ${item.originalName || ''} ${item.takenAt || ''} ${(item.modelIds || []).join(' ')}`.toLowerCase();
+    return haystack.includes(query);
+  });
+  const mode = state.photoSort || 'order';
+  if (mode === 'order') return matches.map(({ item }) => item);
+  const cmpDate = (a, b, dir) => {
+    const da = a.item.takenAt || '', db = b.item.takenAt || '';
+    if (!da && !db) return a.index - b.index;
+    if (!da) return 1;
+    if (!db) return -1;
+    return dir * da.localeCompare(db) || (a.index - b.index);
+  };
+  matches.sort((a, b) => {
+    if (mode === 'taken-desc') return cmpDate(a, b, -1);
+    if (mode === 'taken-asc') return cmpDate(a, b, 1);
+    if (mode === 'undated-first') {
+      const ua = !a.item.takenAt, ub = !b.item.takenAt;
+      if (ua !== ub) return ua ? -1 : 1;
+      return cmpDate(a, b, -1);
+    }
+    if (mode === 'added-desc') return b.index - a.index;
+    return a.index - b.index;
+  });
+  return matches.map(({ item }) => item);
 }
 function photoCategoryTabs() {
   const included = state.content.media.filter(item => item.enabled).length;
   return node('div', { class: 'photo-category-tabs', role: 'group', 'aria-label': '相册收录分类' },
     ...[['published', '已纳入相册', included], ['draft', '未纳入相册', state.content.media.length - included]].map(([value, label, count]) => button([
       node('span', {}, label), node('span', { class: 'photo-category-count' }, count),
-    ], () => { if (state.photoFilter !== value) { state.photoFilter = value; render(); } }, `photo-category-tab${state.photoFilter === value ? ' active' : ''}`, { 'aria-pressed': String(state.photoFilter === value) })));
+    ], () => { if (state.photoFilter !== value) { state.photoFilter = value; state.selectedPhotos?.clear?.(); render(); } }, `photo-category-tab${state.photoFilter === value ? ' active' : ''}`, { 'aria-pressed': String(state.photoFilter === value) })));
 }
 function openPhotoEditor(id, sequence = filteredPhotos()) {
   if (!state.content.media.some(item => item.id === id)) return false;
@@ -633,8 +938,11 @@ function openPhotoEditor(id, sequence = filteredPhotos()) {
   state.selectedPhoto = id; syncPhotoEditorModal(); return true;
 }
 function photoEditItems(item) {
-  const ids = new Set(state.photoEditSequence || []);
-  let items = state.content.media.filter(photo => ids.has(photo.id));
+  const byId = new Map(state.content.media.map(photo => [photo.id, photo]));
+  const useSequenceOrder = Boolean(state.photoSort && state.photoSort !== 'order');
+  let items = useSequenceOrder
+    ? (state.photoEditSequence || []).map(id => byId.get(id)).filter(Boolean)
+    : state.content.media.filter(photo => (state.photoEditSequence || []).includes(photo.id));
   if (!items.some(photo => photo.id === item.id)) {
     const filtered = filteredPhotos();
     items = filtered.some(photo => photo.id === item.id) ? filtered : state.content.media;
@@ -663,12 +971,16 @@ function photoDetailNavigation(item) {
 function renderPhotos() {
   if (!['published', 'draft'].includes(state.photoFilter)) state.photoFilter = 'published';
   const picker = uploadPicker('选择照片', 'image/png,image/jpeg,image/webp', files => queueFiles(files, { kind: 'photo' }), true);
-  const drop = node('div', { class: 'dropzone' }, node('div', {}, node('h3', {}, '批量导入照片'), node('p', {}, '拖入多张 PNG、JPEG 或 WebP。先读取元数据，再保留私有原图，生成公开展示图与缩略图。', node('br'), '最多同时导入 2 张。新照片默认纳入相册草稿，保存草稿并发布到网站后才会公开。')), picker);
+  const drop = node('div', { class: 'dropzone' }, node('div', {}, node('h3', {}, '批量导入照片'), node('p', {}, '拖入多张 PNG、JPEG 或 WebP。先读取元数据，再保留私有原图，生成公开展示图与缩略图。', node('br'), '最多同时导入 2 张。新照片默认纳入相册草稿并自动保存，点击「发布到网站」后才会公开。')), picker);
   drop.addEventListener('dragover', event => { event.preventDefault(); drop.classList.add('dragover'); });
   drop.addEventListener('dragleave', () => drop.classList.remove('dragover'));
   drop.addEventListener('drop', event => { event.preventDefault(); drop.classList.remove('dragover'); queueFiles([...event.dataTransfer.files], { kind: 'photo' }); });
-  const search = node('input', { type: 'search', value: state.photoSearch, placeholder: '搜索世界、说明或模型…', 'aria-label': '搜索照片' });
+  const search = node('input', { type: 'search', value: state.photoSearch, placeholder: '搜索说明、世界、文件名、日期或模型…', 'aria-label': '搜索照片' });
   let debounce; search.addEventListener('input', () => { state.photoSearch = search.value; clearTimeout(debounce); debounce = setTimeout(() => { renderPhotoGrid(grid); refreshSelection(); }, 150); });
+  const sortSelect = node('select', { class: 'photo-sort-select', 'aria-label': '照片排序方式' },
+    ...PHOTO_SORT_OPTIONS.map(([value, label]) => node('option', { value }, label)));
+  sortSelect.value = state.photoSort || 'taken-desc';
+  sortSelect.addEventListener('change', () => { state.photoSort = sortSelect.value; renderPhotoGrid(grid); refreshSelection(); });
   const all = node('input', { type: 'checkbox', checked: filteredPhotos().length > 0 && filteredPhotos().every(item => state.selectedPhotos.has(item.id)), 'aria-label': '选择当前筛选的全部照片' });
   all.addEventListener('change', () => { for (const item of filteredPhotos()) all.checked ? state.selectedPhotos.add(item.id) : state.selectedPhotos.delete(item.id); render(); });
   const grid = node('div', { class: 'photo-grid' }); renderPhotoGrid(grid);
@@ -677,45 +989,77 @@ function renderPhotos() {
     const visible = filteredPhotos(), visibleIds = new Set(visible.map(item => item.id));
     const hiddenSelected = [...state.selectedPhotos].filter(id => !visibleIds.has(id)).length;
     all.checked = visible.length > 0 && visible.every(item => state.selectedPhotos.has(item.id));
-    summary.textContent = `当前分类显示 ${visible.length} 张 · 已选择 ${state.selectedPhotos.size} 张${hiddenSelected ? `（含当前筛选外 ${hiddenSelected} 张）` : ''}`;
+    summary.textContent = `当前列表显示 ${visible.length} 张 · 已选择 ${state.selectedPhotos.size} 张${hiddenSelected ? `（另有 ${hiddenSelected} 张被当前搜索隐藏）` : ''}`;
   };
   refreshSelection();
-  return [intro('让照片留下旅途的温度', '拍摄日期与世界信息可逐张调整，也可选中后批量编辑。原图仅管理员可下载。'), drop, photoCategoryTabs(), cohortTabs('media', state.content.media.filter(item => state.photoFilter === 'draft' ? !item.enabled : item.enabled)), node('div', { class: 'toolbar' }, search), node('div', { class: 'photo-toolbar' }, node('label', { class: 'selection-label' }, all, '选择当前筛选全部'), summary), ...(state.selectedPhotos.size ? [photoBatchEditor()] : []), grid];
+  return [intro('让照片留下旅途的温度', '拍摄日期与世界信息可逐张调整，也可选中后批量编辑。这里的排序仅方便管理整理，公开相册仍按拍摄时间分组展示。'), drop, photoCategoryTabs(), cohortTabs('media', state.content.media.filter(item => state.photoFilter === 'draft' ? !item.enabled : item.enabled)), node('div', { class: 'toolbar photo-filter-bar' }, search, sortSelect), node('div', { class: 'photo-toolbar' }, node('label', { class: 'selection-label' }, all, '选择当前列表全部'), summary), ...(state.selectedPhotos.size ? [photoBatchEditor()] : []), grid];
 }
 function renderPhotoGrid(grid) {
   const photos = filteredPhotos();
+  const showDate = value => typeof formatDisplayDate === 'function' ? formatDisplayDate(value, { empty: '待补拍摄时间', showOffset: false }) : (value || '待补拍摄时间');
   grid.replaceChildren(...photos.map(item => {
     const select = node('input', { type: 'checkbox', class: 'photo-select', checked: state.selectedPhotos.has(item.id), 'aria-label': `选择照片：${photoName(item)}` });
     select.addEventListener('change', () => { select.checked ? state.selectedPhotos.add(item.id) : state.selectedPhotos.delete(item.id); render(); });
-    return node('article', { class: `photo-card${state.selectedPhotos.has(item.id) ? ' selected' : ''}` }, select, node('span', { class: `pill photo-status ${item.enabled ? 'published' : 'draft'}` }, item.enabled ? '已纳入相册' : '未纳入相册'), node('button', { type: 'button', 'data-photo-editor-id': item.id, 'aria-label': `编辑照片：${photoName(item)}`, onclick: () => openPhotoEditor(item.id) }, image(item.thumbnail || item.url, localizedValue(item.alt), 'photo-image'), node('div', { class: 'photo-info' }, node('strong', {}, photoName(item)), node('small', { class: 'photo-info-meta' }, item.takenAt || '待补拍摄时间', cohortBadge('media', item)))));
+    return node('article', { class: `photo-card${state.selectedPhotos.has(item.id) ? ' selected' : ''}` }, select, node('span', { class: `pill photo-status ${item.enabled ? 'published' : 'draft'}` }, item.enabled ? '已纳入相册' : '未纳入相册'), node('button', { type: 'button', 'data-photo-editor-id': item.id, 'aria-label': `编辑照片：${photoName(item)}`, onclick: () => openPhotoEditor(item.id) }, image(item.thumbnail || item.url, localizedValue(item.alt), 'photo-image'), node('div', { class: 'photo-info' }, node('strong', {}, photoName(item)), node('small', { class: 'photo-info-meta' }, showDate(item.takenAt), cohortBadge('media', item)))));
   }));
   if (!photos.length) grid.append(empty(state.photoSearch ? '这个分类没有匹配照片' : state.photoCohort && state.photoCohort !== 'all' ? '这个新增分类暂无照片' : state.photoFilter === 'draft' ? '暂无未纳入相册的照片' : '暂无已纳入相册的照片', state.photoSearch ? '换一个关键词，或切换到另一个收录分类。' : state.photoFilter === 'draft' ? '从相册移出的照片会集中显示在这里，仍可继续编辑。' : '导入新照片，或在「未纳入相册」中选择照片并纳入相册。'));
 }
 function photoBatchEditor() {
-  const values = {}, selected = () => state.content.media.filter(item => state.selectedPhotos.has(item.id));
+  const values = state.batchDraft ||= {};
+  const selected = () => state.content.media.filter(item => state.selectedPhotos.has(item.id));
   const batchField = (key, label, help = '') => {
-    const input = node('input', { type: 'text', placeholder: '留空不修改', 'aria-label': label });
+    const input = node('input', { type: 'text', value: values[key] || '', placeholder: '留空不修改', 'aria-label': label });
     input.addEventListener('input', () => { values[key] = input.value; });
     return node('label', { class: 'field' }, node('span', {}, label), input, help ? node('span', { class: 'help' }, help) : null);
   };
-  let pickedModelTags = [];
-  const editModels = node('input', { type: 'checkbox' });
-  const models = photoModelPicker([], tags => { pickedModelTags = tags; if (editModels.checked) values.modelIds = [...tags]; }, { dirty: false, disabled: true });
+  const dateField = typeof createDateTimeField === 'function'
+    ? createDateTimeField('拍摄时间', values.takenAt || null, next => { values.takenAt = next || ''; }, { placeholder: '留空不修改…', help: '选择后将统一应用到所选照片' })
+    : batchField('takenAt', '拍摄时间', 'YYYY-MM-DD 或 YYYY-MM-DDTHH:mm:ss；无时区时保留原值');
+  let pickedModelTags = Array.isArray(values._pickedModels) ? [...values._pickedModels] : [];
+  const editModels = node('input', { type: 'checkbox', checked: Boolean(values._editModels) });
+  const models = photoModelPicker(pickedModelTags, tags => {
+    pickedModelTags = [...tags]; values._pickedModels = [...tags];
+    if (editModels.checked) values.modelIds = [...tags];
+  }, { dirty: false, disabled: !editModels.checked });
   editModels.addEventListener('change', () => {
+    values._editModels = editModels.checked;
     models.disabled = !editModels.checked;
     if (editModels.checked) values.modelIds = [...pickedModelTags]; else delete values.modelIds;
   });
   const modelField = node('div', { class: 'photo-model-batch' }, node('label', { class: 'photo-model-mode' }, editModels, '修改模型标签（覆盖原有选择）'), models);
   const apply = () => {
     for (const item of selected()) {
-      for (const key of ['takenAt', 'worldName', 'worldId']) if (values[key]?.trim()) item[key] = values[key].trim();
+      for (const key of ['takenAt', 'worldName', 'worldId']) if (values[key]?.trim()) {
+        item[key] = values[key].trim();
+        if (key === 'takenAt') item.timeZone = typeof timeZoneKind === 'function' ? timeZoneKind(item.takenAt) : '';
+      }
       if (Array.isArray(values.modelIds)) item.modelIds = [...values.modelIds];
-      for (const locale of ['zh', 'ja']) if (values[`alt_${locale}`]?.trim()) { if (typeof item.alt === 'string') item.alt = { zh: item.alt, ja: item.alt }; item.alt ||= {}; item.alt[locale] = values[`alt_${locale}`]; }
+      for (const fieldKey of ['caption', 'alt']) {
+        for (const locale of ['zh', 'ja']) if (values[`${fieldKey}_${locale}`]?.trim()) {
+          if (typeof item[fieldKey] === 'string') item[fieldKey] = { zh: item[fieldKey], ja: item[fieldKey] };
+          item[fieldKey] ||= {}; item[fieldKey][locale] = values[`${fieldKey}_${locale}`];
+        }
+      }
     }
-    changed(); render(); toast('已应用批量编辑，尚未保存草稿。');
+    state.batchDraft = {};
+    changed({ snapshotLabel: '批量修改照片前' }); render(); toast('已应用批量编辑，将自动保存草稿。');
   };
-  return node('section', { class: 'batch-bar' }, node('h3', {}, `批量编辑 ${state.selectedPhotos.size} 张照片`), node('div', { class: 'batch-fields' }, batchField('takenAt', '拍摄时间', 'YYYY-MM-DD 或 YYYY-MM-DDTHH:mm:ss；无时区时保留原值'), batchField('worldName', '世界名称'), batchField('worldId', '世界 ID'), batchField('alt_zh', '图片描述 · 中文'), batchField('alt_ja', '图片描述 · 日本語'), modelField),
-    node('div', { class: 'row-actions' }, button('取消选择', () => { state.selectedPhotos.clear(); render(); }), button('纳入相册', () => { selected().forEach(item => { item.enabled = true; }); changed(); render(); }), button('移出相册', () => { selected().forEach(item => { item.enabled = false; }); changed(); render(); }), button('清空拍摄时间', () => { selected().forEach(item => { item.takenAt = null; item.timeZone = ''; }); changed(); render(); }), button('应用填写内容', apply, 'primary'), button('删除所选', async () => { if (!await confirmAction('删除所选照片？', `将移除 ${state.selectedPhotos.size} 张照片的内容引用，图片文件保留。`, '删除所选')) return; state.content.media = state.content.media.filter(item => !state.selectedPhotos.has(item.id)); state.selectedPhotos.clear(); changed(); render(); }, 'danger')));
+  const body = node('div', { class: 'batch-fields', hidden: state.batchExpanded === false },
+    dateField, batchField('worldName', '世界名称'), batchField('worldId', '世界 ID'),
+    batchField('caption_zh', '照片说明 · 中文', '展示在相册播放器中的说明'), batchField('caption_ja', '照片说明 · 日本語'),
+    batchField('alt_zh', '图片描述（辅助阅读）· 中文'), batchField('alt_ja', '图片描述（辅助阅读）· 日本語'),
+    modelField);
+  const toggleFields = button(state.batchExpanded === false ? '展开批量表单' : '收起批量表单', () => { state.batchExpanded = state.batchExpanded === false; body.hidden = state.batchExpanded === false; toggleFields.textContent = state.batchExpanded === false ? '展开批量表单' : '收起批量表单'; }, 'secondary small');
+  return node('section', { class: 'batch-bar' },
+    node('div', { class: 'batch-bar-head' }, node('h3', {}, `已选择 ${state.selectedPhotos.size} 张照片`), toggleFields),
+    body,
+    node('div', { class: 'row-actions' },
+      button('取消选择', () => { state.selectedPhotos.clear(); state.batchDraft = {}; render(); }),
+      button('纳入相册', () => { selected().forEach(item => { item.enabled = true; }); changed(); render(); }),
+      button('移出相册', () => { selected().forEach(item => { item.enabled = false; }); changed(); render(); }),
+      button('清空拍摄时间', () => { selected().forEach(item => { item.takenAt = null; item.timeZone = ''; }); changed({ snapshotLabel: '清空拍摄时间前' }); render(); }),
+      button('应用填写内容', apply, 'primary'),
+      button('删除所选', async () => { if (!await confirmAction('删除所选照片？', `将移除 ${state.selectedPhotos.size} 张照片的内容引用（删除前会自动留存撤回快照），图片文件保留。`, '删除所选')) return; state.content.media = state.content.media.filter(item => !state.selectedPhotos.has(item.id)); state.selectedPhotos.clear(); state.batchDraft = {}; changed({ snapshotLabel: '批量删除照片前' }); render(); }, 'danger')));
 }
 function ensurePhotoEditorDialog() {
   if (photoEditorDialog) return photoEditorDialog;
@@ -723,13 +1067,14 @@ function ensurePhotoEditorDialog() {
   dialog.addEventListener('cancel', event => { event.preventDefault(); closePhotoEditor(); });
   dialog.addEventListener('click', event => { if (event.target === dialog) closePhotoEditor(); });
   dialog.addEventListener('keydown', event => {
-    if (event.target.closest?.('input,textarea,select,[contenteditable="true"]')) return;
+    if (event.target.closest?.('input,textarea,select,[contenteditable="true"],.datetime-popover')) return;
     if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') { event.preventDefault(); movePhotoEditor(event.key === 'ArrowLeft' ? -1 : 1); }
   });
   document.body.append(dialog); photoEditorDialog = dialog;
   return dialog;
 }
 function closePhotoEditor({ immediate = false, refreshGrid = true } = {}) {
+  closeActiveDateTimePicker();
   const dialog = photoEditorDialog;
   if (!dialog?.open || photoEditorClosing && !immediate) return;
   const selected = state.selectedPhoto, opener = photoEditorOpener, top = window.scrollY;
@@ -752,6 +1097,7 @@ function closePhotoEditor({ immediate = false, refreshGrid = true } = {}) {
   motion.finished.then(() => { if (photoEditorMotion === motion) finish(); }, () => {});
 }
 function syncPhotoEditorModal({ direction = 0 } = {}) {
+  closeActiveDateTimePicker();
   const item = state.section === 'photos' && state.content?.media.find(photo => photo.id === state.selectedPhoto);
   if (!item || cloudLocked()) { closePhotoEditor({ immediate: true, refreshGrid: false }); return; }
   const dialog = ensurePhotoEditorDialog(), wasOpen = dialog.open;
@@ -759,11 +1105,10 @@ function syncPhotoEditorModal({ direction = 0 } = {}) {
   photoEditorMotion?.cancel(); photoEditorMotion = null; photoEditorClosing = false;
   dialog.dataset.photoId = item.id;
   const close = button('×', () => closePhotoEditor(), 'secondary photo-editor-close', { 'aria-label': '关闭照片编辑' });
-  const header = node('header', { class: 'photo-editor-header' }, node('div', {}, node('h2', { id: 'photo-editor-title' }, '整理照片'), node('p', { class: 'small-note' }, '逐张整理，修改保留在草稿中。')), close);
+  const header = node('header', { class: 'photo-editor-header' }, node('div', {}, node('h2', { id: 'photo-editor-title' }, '整理照片'), node('p', { class: 'small-note' }, '逐张整理，修改会自动保存至私有草稿。')), close);
   const preview = node('section', { class: 'photo-editor-preview', 'aria-label': '照片与逐张切换' }, image(item.url, localizedValue(item.alt), 'detail-image'), photoDetailNavigation(item));
   const fields = renderPhotoDetail(item); fields.scrollTop = previousScroll;
-  const save = button('保存草稿', async () => { await saveDraft(); if (!cloudLocked()) syncPhotoEditorModal(); }, 'primary', { id: 'photo-editor-save', disabled: $('#save-draft').disabled });
-  const actions = node('div', { class: 'photo-editor-actions' }, node('span', { class: 'small-note', id: 'photo-editor-save-state' }, state.dirty ? '有未保存的编辑' : '草稿已同步'), save, button('完成', () => closePhotoEditor()));
+  const actions = node('div', { class: 'photo-editor-actions' }, node('span', { class: 'small-note', id: 'photo-editor-save-state' }, $('#save-state')?.textContent || '草稿已自动保存'), button('完成', () => closePhotoEditor(), 'primary'));
   const details = node('section', { class: 'photo-editor-details', 'aria-label': '照片信息' }, fields, actions);
   const layout = node('div', { class: 'photo-editor-layout' }, preview, details);
   dialog.replaceChildren(header, layout);
@@ -777,12 +1122,26 @@ function syncPhotoEditorModal({ direction = 0 } = {}) {
   if (!wasOpen) close.focus({ preventScroll: true });
 }
 function renderPhotoDetail(item) {
-  const index = state.content.media.indexOf(item);
+  const titleEl = node('h3', {}, photoName(item));
+  const syncTitle = () => { titleEl.textContent = photoName(item); };
+  const dateField = createDateTimeField('拍摄时间', item.takenAt, next => {
+    item.takenAt = next || null;
+    item.timeZone = timeZoneKind(next || '');
+    changed();
+  }, {
+    placeholder: '点击选择拍摄日期与时间…',
+    help: '可选择「仅日期」或「日期 + 时间」，无日期照片在公开相册会排在末尾。',
+    referenceDate: item.metadataSource?.fileModifiedAt || null,
+  });
+  const worldField = field('世界名称', item.worldName, value => { item.worldName = value; syncTitle(); });
+  const captionFields = localizedFields('照片说明', item, 'caption', { multiline: true });
+  captionFields.addEventListener('input', syncTitle);
+  const fileModifiedLine = item.metadataSource?.fileModifiedAt ? `\n文件修改时间：${formatDate(item.metadataSource.fileModifiedAt)}` : '';
   return node('div', { class: 'photo-editor-fields' },
-    node('div', { class: 'detail-top' }, node('div', {}, node('h3', {}, photoName(item)), node('p', { class: 'small-note' }, `${item.width || '?'} × ${item.height || '?'}`, cohortBadge('media', item))), check('纳入相册', item.enabled, value => { item.enabled = value; })),
-    node('div', { class: 'field-grid' }, field('拍摄时间', item.takenAt, value => { item.takenAt = value || null; item.timeZone = /(?:Z|[+-]\d\d:?\d\d)$/.test(value) ? 'offset' : value.includes('T') ? 'unspecified' : ''; }, { placeholder: '2026-11-15T18:30:00', help: '支持日期、无时区本地时间或带 Z / +09:00 的时间' }), photoModelPicker(item.modelIds, tags => { item.modelIds = tags; }), field('世界名称', item.worldName, value => { item.worldName = value; }), field('世界 ID', item.worldId, value => { item.worldId = value; }, { placeholder: 'wrld_…' })), localizedFields('照片说明', item, 'caption', { multiline: true }), localizedFields('图片描述（辅助阅读）', item, 'alt', { multiline: true }),
-    node('details', {}, node('summary', {}, '图片地址与导入信息'), field('展示图', item.url, value => { item.url = value; }), field('缩略图', item.thumbnail, value => { item.thumbnail = value; }), node('p', { class: 'metadata-note' }, `原文件：${item.originalName || '无'}\n时间来源：${item.metadataSource?.takenAt || '手动或未知'}\n世界来源：${item.metadataSource?.world || '手动或未知'}\n时区：${item.timeZone || '未提供'}`), item.warnings?.length ? node('p', { class: 'metadata-note metadata-warning' }, item.warnings.join('\n')) : null),
-    node('div', { class: 'photo-detail-footer' }, node('div', { class: 'row-actions' }, item.originalKey && state.authenticated ? node('a', { class: 'button secondary', href: `/api/admin/original?key=${encodeURIComponent(item.originalKey)}`, download: item.originalName || '' }, '下载私有原图') : null, reorderButtons(state.content.media, index, '照片'), button('删除这张照片', async () => { if (!await confirmAction('删除这张照片？', '从草稿移除内容引用，原图与展示图文件保留。', '删除照片')) return; state.content.media.splice(state.content.media.indexOf(item), 1); state.selectedPhotos.delete(item.id); closePhotoEditor({ immediate: true }); changed(); render(); }, 'danger'))));
+    node('div', { class: 'detail-top' }, node('div', {}, titleEl, node('p', { class: 'small-note' }, `${item.width || '?'} × ${item.height || '?'}`, cohortBadge('media', item))), check('纳入相册', item.enabled, value => { item.enabled = value; })),
+    node('div', { class: 'field-grid' }, dateField, photoModelPicker(item.modelIds, tags => { item.modelIds = tags; }), worldField, field('世界 ID', item.worldId, value => { item.worldId = value; }, { placeholder: 'wrld_…' })), captionFields, localizedFields('图片描述（辅助阅读）', item, 'alt', { multiline: true }),
+    node('details', {}, node('summary', {}, '图片地址与导入信息'), field('展示图', item.url, value => { item.url = value; }), field('缩略图', item.thumbnail, value => { item.thumbnail = value; }), node('p', { class: 'metadata-note' }, `原文件：${item.originalName || '无'}\n时间来源：${item.metadataSource?.takenAt || '手动或未知'}\n世界来源：${item.metadataSource?.world || '手动或未知'}\n时区：${item.timeZone || '未提供'}${fileModifiedLine}`), item.warnings?.length ? node('p', { class: 'metadata-note metadata-warning' }, item.warnings.join('\n')) : null),
+    node('div', { class: 'photo-detail-footer' }, node('div', { class: 'row-actions' }, item.originalKey && state.authenticated ? node('a', { class: 'button secondary', href: `/api/admin/original?key=${encodeURIComponent(item.originalKey)}`, download: item.originalName || '' }, '下载私有原图') : null, button('删除这张照片', async () => { if (!await confirmAction('删除这张照片？', '从草稿移除内容引用，原图与展示图文件保留。', '删除照片')) return; state.content.media.splice(state.content.media.indexOf(item), 1); state.selectedPhotos.delete(item.id); closePhotoEditor({ immediate: true }); changed({ snapshotLabel: '删除照片前' }); render(); }, 'danger'))));
 }
 function journalImageCard(current, entry) {
   const index = current.images.indexOf(entry);
@@ -823,27 +1182,91 @@ function pasteJournalImages(event, current) {
 }
 function renderJournal() {
   const journal = state.content.journal;
-  const add = () => { const item = { id: identifier('note'), title: '', body: '', images: [], createdAt: new Date().toISOString(), published: false }; journal.unshift(item); markCreated('journal', item.id); state.journalCohort = 'new'; state.selectedPost = item.id; changed(); render(); };
-  const visible = journal.filter(item => matchesCohort('journal', item, state.journalCohort));
-  const current = visible.find(item => item.id === state.selectedPost) || visible[0]; if (current) state.selectedPost = current.id;
-  const list = node('div', { class: 'item-list' }, ...visible.map((item) => node('div', {}, node('button', { type: 'button', class: `item-button journal-item${item === current ? ' active' : ''}`, onclick: () => { state.selectedPost = item.id; render(); } }, item.images[0] ? image(item.images[0].url, '', '') : node('span', { class: 'nav-icon', 'aria-hidden': 'true' }, '✎'), node('span', { class: 'item-label' }, node('strong', {}, localizedValue(item.title) || localizedValue(item.body).slice(0, 24) || '图片碎碎念'), node('small', {}, item.published ? '已勾选发布' : '草稿', cohortBadge('journal', item)))), reorderButtons(journal, journal.indexOf(item), '碎碎念'))));
-  const result = [intro('把小小的心情放在这里', '可以不写标题：纯文字、纯图片，或一起留下。图片与正文至少保留一项。', button('＋ 写一条碎碎念', add, 'primary')), cohortTabs('journal', journal)];
-  if (!current) return [...result, empty(journal.length ? '这个分类暂无碎碎念' : '还没有碎碎念', journal.length ? '切换「已有记录」或「本次新增」，也可以继续新建。' : '不必准备长篇，留下一句话或一张图就好。', button('写一条', add))];
-  const images = node('div', { class: 'journal-images', 'data-journal-id': current.id }, ...current.images.map(entry => journalImageCard(current, entry)));
-  const details = panel(check('勾选发布这条碎碎念', current.published, value => { current.published = value; }), localizedFields('标题（可留空）', current, 'title'), localizedFields('正文', current, 'body', { multiline: true, rows: 7 }), field('记录时间', current.createdAt, value => { current.createdAt = value || null; }, { help: '支持 YYYY-MM-DD 或完整时间，保留原始时区' }), node('h3', {}, '图片'), images,
-    uploadPicker('＋ 添加图片', 'image/png,image/jpeg,image/webp', files => queueJournalImages(current, files), true),
-    node('p', { class: 'small-note' }, '也可以在此编辑区直接粘贴截图或复制的图片，上传完成后会加入草稿；保存、发布仍需手动操作。'),
-    !localizedValue(current.body).trim() && !current.images.length ? node('p', { class: 'metadata-warning small-note journal-empty-warning' }, '这条还没有正文或图片，公开页面会暂时略过。') : null,
-    node('div', { class: 'row-actions' }, button('删除这条碎碎念', async () => { if (!await confirmAction('删除这条碎碎念？', '从草稿移除这条内容，已上传图片仍保留。', '删除碎碎念')) return; journal.splice(journal.indexOf(current), 1); state.selectedPost = null; changed(); render(); }, 'danger')));
-  details.addEventListener('paste', event => pasteJournalImages(event, current));
-  return [...result, node('div', { class: 'collection-layout' }, list, details)];
+  const add = () => {
+    const item = { id: identifier('note'), title: '', body: '', images: [], createdAt: nowLocalIso(), published: false };
+    journal.unshift(item); markCreated('journal', item.id);
+    state.journalCohort = 'new'; state.journalFilter = 'all'; state.journalSearch = ''; state.selectedPost = item.id;
+    changed(); render();
+  };
+  const statusMatches = item => state.journalFilter === 'all' || (state.journalFilter === 'published' ? item.published : !item.published);
+  const textOf = value => typeof value === 'string' ? value : `${value?.zh || ''} ${value?.ja || ''}`;
+  const timeStampOf = item => {
+    if (!item?.createdAt) return -Infinity;
+    const parsed = Date.parse(item.createdAt);
+    return Number.isFinite(parsed) ? parsed : -Infinity;
+  };
+  const publishedCount = journal.filter(item => item.published).length;
+  const statusTabs = node('div', { class: 'photo-category-tabs', role: 'group', 'aria-label': '碎碎念发布状态' },
+    ...[['all', '全部碎碎念', journal.length], ['published', '已勾选发布', publishedCount], ['draft', '仅草稿', journal.length - publishedCount]].map(([value, label, count]) =>
+      button([node('span', {}, label), node('span', { class: 'photo-category-count' }, count)], () => {
+        if (state.journalFilter !== value) { state.journalFilter = value; render(); }
+      }, `photo-category-tab${state.journalFilter === value ? ' active' : ''}`, { 'aria-pressed': String(state.journalFilter === value) })));
+  const bodyHost = node('div', { class: 'journal-body-host' });
+  const renderBody = () => {
+    const query = (state.journalSearch || '').trim().toLowerCase();
+    const visible = journal
+      .filter(item => matchesCohort('journal', item, state.journalCohort) && statusMatches(item) && (!query || `${textOf(item.title)} ${textOf(item.body)} ${item.createdAt || ''}`.toLowerCase().includes(query)))
+      .sort((a, b) => timeStampOf(b) - timeStampOf(a));
+    const current = visible.find(item => item.id === state.selectedPost) || visible[0];
+    if (current) state.selectedPost = current.id;
+    if (!current) {
+      bodyHost.replaceChildren(empty(journal.length ? '当前筛选下没有碎碎念' : '还没有碎碎念', journal.length ? '换一个筛选条件或搜索词，也可以新建一条。' : '不必准备长篇，留下一句话或一张图就好。', button('写一条', add)));
+      return;
+    }
+    const list = node('div', { class: 'item-list' }, ...visible.map(item =>
+      node('button', { type: 'button', class: `item-button journal-item${item === current ? ' active' : ''}`, onclick: () => { state.selectedPost = item.id; renderBody(); } },
+        item.images[0] ? image(item.images[0].url, '', '') : node('span', { class: 'nav-icon', 'aria-hidden': 'true' }, '✎'),
+        node('span', { class: 'item-label' },
+          node('strong', {}, localizedValue(item.title) || localizedValue(item.body).slice(0, 24) || '图片碎碎念'),
+          node('small', { class: 'journal-item-meta' }, formatDisplayDate(item.createdAt, { empty: '未设时间', convertUtcToLocal: true, showOffset: false }), ' · ', item.published ? '已勾选发布' : '草稿', cohortBadge('journal', item))))));
+    const images = node('div', { class: 'journal-images', 'data-journal-id': current.id }, ...current.images.map(entry => journalImageCard(current, entry)));
+    const hasBodyText = () => ['zh', 'ja'].some(locale => localizedValue(current.body, locale).trim());
+    const emptyWarning = node('p', { class: 'metadata-warning small-note journal-empty-warning', hidden: hasBodyText() || current.images.length > 0 }, '这条还没有正文或图片，公开页面会暂时略过。');
+    const bodyFields = localizedFields('正文', current, 'body', { multiline: true, rows: 7 });
+    bodyFields.addEventListener('input', () => { emptyWarning.hidden = hasBodyText() || current.images.length > 0; });
+    const dateField = createDateTimeField('记录时间', current.createdAt, next => {
+      current.createdAt = next || null;
+      changed();
+    }, {
+      placeholder: '点击选择记录日期与时间…',
+      help: '按本地时间显示；公开页面按记录时间由新到旧排序。',
+      convertUtcToLocal: true,
+      defaultOffset: localOffsetString(),
+    });
+    const details = panel(
+      check('勾选发布这条碎碎念', current.published, value => { current.published = value; }),
+      localizedFields('标题（可留空）', current, 'title'),
+      bodyFields,
+      dateField,
+      node('h3', {}, '图片'), images,
+      uploadPicker('＋ 添加图片', 'image/png,image/jpeg,image/webp', files => queueJournalImages(current, files), true),
+      node('p', { class: 'small-note' }, '也可以在此编辑区直接粘贴截图或复制的图片，上传完成后会自动保存至草稿；公开展示仍需点击「发布到网站」。'),
+      emptyWarning,
+      node('div', { class: 'row-actions' }, button('删除这条碎碎念', async () => { if (!await confirmAction('删除这条碎碎念？', '从草稿移除这条内容（删除前会自动留存撤回快照），已上传图片仍保留。', '删除碎碎念')) return; journal.splice(journal.indexOf(current), 1); state.selectedPost = null; changed({ snapshotLabel: '删除碎碎念前' }); render(); }, 'danger')));
+    details.addEventListener('paste', event => pasteJournalImages(event, current));
+    bodyHost.replaceChildren(node('div', { class: 'collection-layout' }, list, details));
+  };
+  const search = node('input', { type: 'search', value: state.journalSearch || '', placeholder: '搜索标题、正文或日期…', 'aria-label': '搜索碎碎念' });
+  let searchTimer;
+  search.addEventListener('input', () => { state.journalSearch = search.value; clearTimeout(searchTimer); searchTimer = setTimeout(renderBody, 150); });
+  renderBody();
+  return [
+    intro('把小小的心情放在这里', '可以不写标题：纯文字、纯图片，或一起留下。公开页面按记录时间由新到旧展示。', button('＋ 写一条碎碎念', add, 'primary')),
+    statusTabs,
+    cohortTabs('journal', journal.filter(statusMatches)),
+    node('div', { class: 'toolbar' }, search),
+    bodyHost,
+  ];
 }
 function renderSettings() {
   const settings = state.content.settings;
-  return [intro('让内容安心地住下来', '管理 API 必须与管理页面同源。草稿与发布分开；没有后端时只能编辑和导出。'),
-    panel(node('h2', {}, '连接状态'), node('p', { class: 'settings-status' }, node('span', { class: `connection-dot${state.connected && state.authenticated ? ' online' : ''}` }), state.connected ? state.authenticated ? '管理服务已连接并通过认证' : '管理服务已连接，等待登录' : '未连接管理 API · 浏览器编辑模式'), node('p', { class: 'muted' }, `页面来源：${location.origin}\n草稿版本：${state.revision ?? '尚未关联'}`), node('div', { class: 'row-actions' }, button('重新连接', connect), button('载入服务端草稿', () => loadContent(), 'secondary', { disabled: !state.connected || !state.authenticated }), state.localBackup?.content ? button('恢复浏览器备份', restoreBackup) : null, !state.connected && state.cloudAdminUrl ? node('a', { class: 'button primary', href: state.cloudAdminUrl, target: '_blank', rel: 'noopener' }, '打开云端管理页') : null, state.authenticated && state.session?.mode === 'cloud' ? button('退出登录', () => $('#logout').click()) : null)),
-    panel(node('h2', {}, '网站与图片域名'), field('公开网站地址', settings.publicSiteUrl, value => { settings.publicSiteUrl = value; }, { placeholder: 'https://…', help: '用于记录网站入口，预览始终使用同源页面' }), field('图片基础地址', settings.mediaBaseUrl, value => { settings.mediaBaseUrl = value; }, { placeholder: 'https://media.example.com', help: '留空使用后端当前域名。图片保存为 media/… 键，换域名无需逐张改写。' }), field('新照片默认模型 ID', settings.defaultModelId, value => { settings.defaultModelId = value; }, { help: '只用于新导入照片的模型标签；不会切换公开网站主题。' })),
-    panel(node('h2', {}, 'JSON 备份'), node('p', { class: 'muted' }, '导出包含当前草稿文案与图片引用，不包含图片文件、登录信息或 Cookie。导入后需要另行保存草稿，再发布。'), node('div', { class: 'row-actions' }, button('导出当前 JSON', exportJSON, 'primary'), button('导入 JSON', () => $('#json-import').click()))),
+  const snapshotsPanel = panel();
+  renderSnapshotItems(snapshotsPanel);
+  return [intro('让内容安心地住下来', '管理 API 必须与管理页面同源。修改会自动保存为私有草稿并保留 2 份撤回快照，点击「发布到网站」后公开。'),
+    panel(node('h2', {}, '连接状态'), node('p', { class: 'settings-status' }, node('span', { class: `connection-dot${state.connected && state.authenticated ? ' online' : ''}` }), state.connected ? state.authenticated ? '管理服务已连接并通过认证' : '管理服务已连接，等待登录' : '未连接管理 API · 浏览器编辑模式'), node('p', { class: 'muted' }, `页面来源：${location.origin}\n草稿版本：${state.revision ?? '尚未关联'}${state.publishedAt ? `\n最近发布：${formatDate(state.publishedAt)}` : ''}`), node('div', { class: 'row-actions' }, button('重新连接', connect), button('载入服务端草稿', () => loadContent(), 'secondary', { disabled: !state.connected || !state.authenticated }), state.localBackup?.content ? button('恢复浏览器备份', restoreBackup) : null, !state.connected && state.cloudAdminUrl ? node('a', { class: 'button primary', href: state.cloudAdminUrl, target: '_blank', rel: 'noopener' }, '打开云端管理页') : null, state.authenticated && state.session?.mode === 'cloud' ? button('退出登录', () => $('#logout').click()) : null)),
+    snapshotsPanel,
+    panel(node('h2', {}, '网站与图片域名'), field('公开网站地址', settings.publicSiteUrl, value => { settings.publicSiteUrl = value; }, { placeholder: 'https://…', help: '用于记录网站入口，预览始终使用同源页面' }), field('图片基础地址', settings.mediaBaseUrl, value => { settings.mediaBaseUrl = value; }, { placeholder: 'https://media.example.com', help: '留空使用后端当前域名。图片保存为 media/… 键，换域名无需逐张改写。' })),
+    panel(node('h2', {}, 'JSON 备份'), node('p', { class: 'muted' }, '导出包含当前草稿文案与图片引用，不包含图片文件、登录信息或 Cookie。导入后会自动保存为草稿，确认后可发布。'), node('div', { class: 'row-actions' }, button('导出当前 JSON', exportJSON, 'primary'), button('导入 JSON', () => $('#json-import').click()))),
     panel(node('h2', {}, '关于图片删除'), node('p', { class: 'muted' }, '删除照片、服装或碎碎念只会移除内容中的引用。存储中的文件继续保留，私有原图不会出现在公开内容接口中。'))];
 }
 
@@ -874,10 +1297,15 @@ async function pumpUploads() {
     const job = state.jobs.find(item => item.status === 'queued'); if (!job) break;
     state.running++; job.status = 'running'; renderUploads();
     runUpload(job).then(result => {
-      job.status = 'done'; job.progress = 100; job.note = result || '已加入草稿，保存后发布到网站。';
+      job.status = 'done'; job.progress = 100; job.note = result || '已加入草稿，将自动保存。';
       // Completed jobs no longer retain the full-resolution file or browser derivative blobs.
       job.file = { name: job.file.name }; job.cache = {};
-    }).catch(error => { job.status = 'error'; job.note = error.message; if ([401, 403].includes(error.status) || error.offline && state.cloudMode) reportError(error); }).finally(() => { state.running = Math.max(0, state.running - 1); renderUploads(); pumpUploads(); });
+    }).catch(error => { job.status = 'error'; job.note = error.message; if ([401, 403].includes(error.status) || error.offline && state.cloudMode) reportError(error); }).finally(() => {
+      state.running = Math.max(0, state.running - 1);
+      renderUploads();
+      pumpUploads();
+      if (state.running === 0 && !state.jobs.some(item => item.status === 'queued') && state.dirty) scheduleAutoSave(350);
+    });
   }
 }
 function setJobProgress(job, note, progress) { job.note = note; job.progress = progress; renderUploads(); }
@@ -1065,9 +1493,17 @@ function targetContext(comment) {
   const note = comment.targetType === 'note' ? state.content.journal.find(item => item.id === comment.targetId) : null;
   const label = photo ? photoName(photo) : note ? localizedValue(note.title) || localizedValue(note.body).slice(0, 50) || '图片碎碎念' : '内容已从当前草稿移除';
   return node('div', { class: 'comment-context' }, photo ? image(photo.thumbnail || photo.url, '', '') : note?.images?.[0] ? image(note.images[0].url, '', '') : null, node('div', {}, node('span', { class: 'small-note' }, comment.targetType === 'photo' ? '相册照片' : '碎碎念'), node('p', {}, label), photo || note ? button('查看内容', () => {
-    selectSection(photo ? 'photos' : 'journal');
-    if (photo) state.selectedPhoto = photo.id; else state.selectedPost = note.id;
-    render();
+    if (photo) {
+      state.photoFilter = photo.enabled ? 'published' : 'draft';
+      state.photoCohort = 'all'; state.photoSearch = '';
+      selectSection('photos');
+      openPhotoEditor(photo.id);
+    } else {
+      state.journalCohort = 'all'; state.journalFilter = 'all'; state.journalSearch = '';
+      selectSection('journal');
+      state.selectedPost = note.id;
+      render();
+    }
   }, 'secondary small') : node('small', {}, comment.targetId)));
 }
 function commentCard(comment) {
@@ -1107,7 +1543,17 @@ async function mutateMessages(id, action) {
   } finally { messageActions.delete(id); navigation(); }
 }
 
-$('#save-draft').addEventListener('click', saveDraft);
+$('#save-draft').addEventListener('click', () => { void saveDraft({ auto: false }); });
+$('#snapshots-toggle').addEventListener('click', () => toggleSnapshotMenu());
+document.addEventListener('pointerdown', event => {
+  if (!state.snapshotMenuOpen) return;
+  if (!$('#snapshots-wrap')?.contains(event.target)) toggleSnapshotMenu(false);
+});
+document.addEventListener('keydown', event => {
+  if (event.key === 'Escape' && state.snapshotMenuOpen) { event.preventDefault(); toggleSnapshotMenu(false); $('#snapshots-toggle')?.focus(); }
+});
+window.addEventListener('resize', () => { if (state.snapshotMenuOpen) positionSnapshotMenu(); });
+window.addEventListener('scroll', () => { if (state.snapshotMenuOpen) positionSnapshotMenu(); }, true);
 $('#publish').addEventListener('click', publish);
 $('#preview-toggle').addEventListener('click', () => togglePreview());
 $('#preview-close').addEventListener('click', () => togglePreview(false));
@@ -1117,14 +1563,20 @@ window.addEventListener('message', event => { if (event.origin === location.orig
 $('#clear-uploads').addEventListener('click', () => { state.jobs = state.jobs.filter(job => job.status !== 'done'); renderUploads(); });
 $('#json-import').addEventListener('change', event => { importJSON(event.target.files[0]); event.target.value = ''; });
 $('#logout').addEventListener('click', async () => {
-  if (state.busy || state.running || state.jobs.some(job => ['queued', 'running'].includes(job.status))) { toast('请等待保存、发布或图片导入结束后再退出登录。', true); return; }
-  if ((state.dirty || Object.values(state.replyDrafts).some(value => value.trim())) && !await confirmAction('退出管理登录？', '当前未保存的编辑和本机草稿备份会清除。需要保留时，请先取消并保存草稿或导出 JSON。', '清除并退出')) return;
-  if (state.busy || state.running || state.jobs.some(job => ['queued', 'running'].includes(job.status))) return;
+  if (state.busy || state.saving || state.publishing || state.running || state.jobs.some(job => ['queued', 'running'].includes(job.status))) { toast('请等待保存、发布或图片导入结束后再退出登录。', true); return; }
+  if (state.dirty && state.connected && state.authenticated) {
+    const saved = await saveDraft({ quiet: true });
+    if (!saved && !await confirmAction('退出管理登录？', '当前修改尚未同步到服务端，退出后会清除本机草稿缓存。', '清除并退出')) return;
+  } else if ((state.dirty || Object.values(state.replyDrafts).some(value => value.trim())) && !await confirmAction('退出管理登录？', '当前未保存的编辑和本机草稿备份会清除。需要保留时，请先取消并导出 JSON。', '清除并退出')) return;
+  if (state.busy || state.saving || state.publishing || state.running || state.jobs.some(job => ['queued', 'running'].includes(job.status))) return;
   try { await api('/api/admin/logout', { method: 'POST' }); state.authenticated = false; state.csrf = ''; clearPrivateContent(); showAuth(); updateChrome(); render(); toast('已退出管理登录，本机草稿缓存已清除。'); }
   catch (error) { reportError(error); }
 });
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'hidden' && state.dirty && state.connected && state.authenticated && !state.conflict) void saveDraft({ auto: true, quiet: true });
+});
 window.addEventListener('beforeunload', event => {
-  if (Object.values(state.replyDrafts).some(value => value.trim()) || state.dirty || state.jobs.some(job => ['queued', 'running', 'error'].includes(job.status))) { persistLocal(); event.preventDefault(); event.returnValue = ''; }
+  if (Object.values(state.replyDrafts).some(value => value.trim()) || state.dirty || state.saving || state.jobs.some(job => ['queued', 'running', 'error'].includes(job.status))) { persistLocal(); event.preventDefault(); event.returnValue = ''; }
 });
 window.addEventListener('offline', () => { if (state.cloudMode) reportError(Object.assign(new Error('网络连接已中断。'), { offline: true })); });
 try { restoreCohort(JSON.parse(sessionStorage.getItem(COHORT_KEY) || 'null')); } catch { /* Optional session labels never block content loading. */ }

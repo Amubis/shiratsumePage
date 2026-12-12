@@ -11,6 +11,7 @@ const IMAGE_KEY = /^media\/([a-f0-9]{64})\.(png|jpg|webp)$/;
 const ORIGINAL_KEY = /^private\/originals\/([a-f0-9]{64})\.(png|jpg|webp)$/;
 const ROLES = new Set(['original', 'display', 'thumbnail', 'outfit', 'avatar', 'journal']);
 const LIVE_TEXT_LOCALES = ['zh', 'ja'];
+const MAX_SNAPSHOTS = 2;
 const encoder = new TextEncoder();
 
 class HttpError extends Error {
@@ -216,6 +217,26 @@ export function createAdminApi({ storage, commentsStore = null, photoLikesStore 
     if (!await storage.writeState(state, version)) throw new HttpError(409, 'The draft changed in another session. Reload before saving.');
   };
   const nextRevision = async content => `r-${await sha256(encoder.encode(`${JSON.stringify(content)}:${randomToken()}`))}`;
+  const normalizeSnapshots = state => {
+    const raw = Array.isArray(state?.snapshots) ? state.snapshots : [];
+    const list = raw.filter(item => item && typeof item.id === 'string' && item.content && typeof item.content === 'object').slice(0, MAX_SNAPSHOTS);
+    if (!list.length && state?.previousPublished?.content) {
+      list.push({ id: 'previous-published', kind: 'published', label: '上次发布版本', createdAt: state.previousPublished.publishedAt || null, revision: state.previousPublished.revision || '', content: state.previousPublished.content });
+    }
+    return list;
+  };
+  const recordSnapshot = (state, entry, { excludeId = null } = {}) => {
+    const serialized = JSON.stringify(entry.content);
+    const existing = normalizeSnapshots(state).filter(item => item.id !== excludeId && JSON.stringify(item.content) !== serialized);
+    return [{ id: `snap-${randomToken().slice(0, 12)}`, kind: entry.kind || 'manual', label: String(entry.label || '历史快照').trim().slice(0, 60) || '历史快照', createdAt: entry.createdAt || new Date(now()).toISOString(), revision: entry.revision || '', content: structuredClone(entry.content) }, ...existing].slice(0, MAX_SNAPSHOTS);
+  };
+  const summarizeSnapshots = state => normalizeSnapshots(state).map(item => ({
+    id: item.id, kind: item.kind || 'manual', label: item.label || '历史快照', createdAt: item.createdAt || null, revision: item.revision || '',
+    photoCount: Array.isArray(item.content?.media) ? item.content.media.length : 0,
+    includedPhotoCount: Array.isArray(item.content?.media) ? item.content.media.filter(photo => photo.enabled).length : 0,
+    journalCount: Array.isArray(item.content?.journal) ? item.content.journal.length : 0,
+    outfitCount: Array.isArray(item.content?.outfits) ? item.content.outfits.length : 0,
+  }));
   const handleComments = createCommentsApi({
     store: commentsStore,
     getPublishedContent: async () => publicGardenContent((await readState()).state.published.content),
@@ -295,7 +316,7 @@ export function createAdminApi({ storage, commentsStore = null, photoLikesStore 
       if (path === '/api/admin/content' && request.method === 'GET') {
         await requireAuth(request);
         const { state } = await readState();
-        return json({ ...state.draft, mediaBaseUrl: baseUrl(request, state.draft.content) }, 200, { ETag: `"${state.draft.revision}"` });
+        return json({ ...state.draft, mediaBaseUrl: baseUrl(request, state.draft.content), snapshots: summarizeSnapshots(state), publishedRevision: state.published.revision, publishedAt: state.published.publishedAt || null }, 200, { ETag: `"${state.draft.revision}"` });
       }
       if (path === '/api/admin/content' && request.method === 'PUT') {
         await requireWrite(request);
@@ -307,8 +328,43 @@ export function createAdminApi({ storage, commentsStore = null, photoLikesStore 
         const { state, version } = await readState();
         assertRevision(state.draft.revision, expectedRevision);
         const draft = { content, revision: await nextRevision(content) };
-        await writeState({ ...state, draft }, version);
-        return json(draft, 200, { ETag: `"${draft.revision}"` });
+        const changedFromDraft = JSON.stringify(content) !== JSON.stringify(state.draft.content);
+        const explicitLabel = typeof body.snapshotLabel === 'string' && body.snapshotLabel.trim() ? body.snapshotLabel.trim().slice(0, 60) : '';
+        let snapshots = normalizeSnapshots(state);
+        if (changedFromDraft && (explicitLabel || state.draft.revision === state.published.revision)) {
+          snapshots = recordSnapshot(state, { kind: 'auto', label: explicitLabel || '编辑前快照', revision: state.draft.revision, content: state.draft.content });
+        }
+        const nextState = { ...state, draft, snapshots };
+        await writeState(nextState, version);
+        return json({ ...draft, snapshots: summarizeSnapshots(nextState), publishedRevision: state.published.revision, publishedAt: state.published.publishedAt || null }, 200, { ETag: `"${draft.revision}"` });
+      }
+      if (path === '/api/admin/snapshots' && request.method === 'POST') {
+        await requireWrite(request);
+        const body = await readJson(request);
+        const { state, version } = await readState();
+        assertRevision(state.draft.revision, revisionFrom(request, body));
+        const label = typeof body.label === 'string' && body.label.trim() ? body.label.trim().slice(0, 60) : '手动快照';
+        const snapshots = recordSnapshot(state, { kind: 'manual', label, revision: state.draft.revision, content: state.draft.content });
+        const nextState = { ...state, snapshots };
+        await writeState(nextState, version);
+        return json({ snapshots: summarizeSnapshots(nextState), revision: state.draft.revision });
+      }
+      if (path === '/api/admin/snapshots/restore' && request.method === 'POST') {
+        await requireWrite(request);
+        const body = await readJson(request);
+        const { state, version } = await readState();
+        assertRevision(state.draft.revision, revisionFrom(request, body));
+        const targetId = typeof body.id === 'string' ? body.id.trim() : '';
+        const target = normalizeSnapshots(state).find(item => item.id === targetId);
+        if (!target) throw new HttpError(404, 'Snapshot not found.');
+        const restoredContent = normalizeGardenContent(target.content);
+        const draft = { content: restoredContent, revision: await nextRevision(restoredContent) };
+        const snapshots = JSON.stringify(state.draft.content) === JSON.stringify(restoredContent)
+          ? normalizeSnapshots(state)
+          : recordSnapshot(state, { kind: 'restore', label: '撤回前快照', revision: state.draft.revision, content: state.draft.content }, { excludeId: target.id });
+        const nextState = { ...state, draft, snapshots };
+        await writeState(nextState, version);
+        return json({ ...draft, snapshots: summarizeSnapshots(nextState), publishedRevision: state.published.revision, publishedAt: state.published.publishedAt || null }, 200, { ETag: `"${draft.revision}"` });
       }
       if (path === '/api/admin/owner/contact' && request.method === 'POST') {
         await requireWrite(request);
@@ -363,8 +419,12 @@ export function createAdminApi({ storage, commentsStore = null, photoLikesStore 
         const errors = validateGardenContent(state.draft.content);
         if (errors.length) throw new HttpError(422, 'Content validation failed.', { errors });
         const publication = { ...state.draft, publishedAt: new Date(now()).toISOString() };
-        await writeState({ ...state, published: publication, previousPublished: state.published }, version);
-        return json({ published: true, revision: publication.revision, content: publicGardenContent(publication.content, { mediaBaseUrl: baseUrl(request, publication.content) }) });
+        const snapshots = JSON.stringify(state.published.content) !== JSON.stringify(state.draft.content)
+          ? recordSnapshot(state, { kind: 'published', label: '上次发布版本', revision: state.published.revision, content: state.published.content, createdAt: state.published.publishedAt || new Date(now()).toISOString() })
+          : normalizeSnapshots(state);
+        const nextState = { ...state, published: publication, previousPublished: state.published, snapshots };
+        await writeState(nextState, version);
+        return json({ published: true, revision: publication.revision, publishedRevision: publication.revision, publishedAt: publication.publishedAt, snapshots: summarizeSnapshots(nextState), content: publicGardenContent(publication.content, { mediaBaseUrl: baseUrl(request, publication.content) }) });
       }
       if (path === '/api/admin/upload' && request.method === 'POST') {
         await requireWrite(request);
