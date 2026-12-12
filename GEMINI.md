@@ -4,8 +4,8 @@
 
 ## 当前线上与交接状态
 
-- **开发分支**：从 `main` 继续；当前线上版本 **`1.1.1`**（对应发布提交 `ee89866`）。
-- **线上地址**：主站 `https://amubis.art/`（[Cloudflare 部署 #48837977933](https://github.com/Amubis/shiratsumePage/actions/runs/48837977933)），后台 `https://amubis.art/admin/`；GitHub Pages（`https://amubis.github.io/shiratsumePage/`，[Pages 部署 #48837976688](https://github.com/Amubis/shiratsumePage/actions/runs/48837976688)）仅作只读静态浏览镜像。
+- **开发分支**：从 `main` 继续；当前线上版本 **`1.2.0`**（对应发布提交 `924d128`）。
+- **线上地址**：主站 `https://amubis.art/`（[Cloudflare 部署 #48984796157](https://github.com/Amubis/shiratsumePage/actions/runs/48984796157)），后台 `https://amubis.art/admin/`；GitHub Pages（`https://amubis.github.io/shiratsumePage/`，[Pages 部署 #48984764558](https://github.com/Amubis/shiratsumePage/actions/runs/48984764558)）仅作只读静态浏览镜像。
 - **待跟进项**：站长新留言邮件绑定已启用（收件地址 `amubisxv@gmail.com`），首次真实送达需在收到下一条访客留言时核对 Gmail。
 
 ## 目录结构
